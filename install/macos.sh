@@ -24,14 +24,13 @@ need() { command -v "$1" >/dev/null 2>&1 || die "this needs $1"; }
 # Anywhere else (pipes, logs, AI agents, NO_COLOR, TERM=dumb): plain lines without any control codes.
 fancy=0
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] && command -v awk >/dev/null 2>&1; then fancy=1; fi
-cols=80; rows=24
+cols=80
 esc=$(printf '\033')
 if [ "$fancy" = 1 ]; then
     # stdin is the script itself (curl | sh), so the size comes from the terminal
-    c=$( { stty size </dev/tty; } 2>/dev/null) || c=""
-    [ -n "$c" ] || c="$(tput lines 2>/dev/null || echo 0) $(tput cols 2>/dev/null || echo 0)"
-    case "${c#* }" in "" | 0 | *[!0-9]*) ;; *) cols=${c#* } ;; esac
-    case "${c% *}" in "" | 0 | *[!0-9]*) ;; *) rows=${c% *} ;; esac
+    c=$( { stty size </dev/tty; } 2>/dev/null | awk '{ print $2 }') || c=""
+    case "$c" in "" | 0 | *[!0-9]*) c=$(tput cols 2>/dev/null) || c="" ;; esac
+    case "$c" in "" | 0 | *[!0-9]*) ;; *) cols=$c ;; esac
 fi
 true=0
 case "${COLORTERM:-}:${TERM:-}:${TERM_PROGRAM:-}:${WT_SESSION:+wt}:${TERMUX_VERSION:+termux}" in
@@ -60,11 +59,11 @@ function size(b) { return b < 1024 ? sprintf("%d B", b) : b < 1048576 ? sprintf(
 function secs(s) { return s < 59.5 ? sprintf("%.0fs", s) : sprintf("%dm %ds", int(s / 60), s % 60) }
 '
 
-# header <what is installed>: the name as big as the window allows (in two or three lines, in one small line, or as
-# plain text), then what is going on
+# header <what is installed>: the name as big as the window allows (in two or three lines, or as plain text), then
+# what is going on
 header() {
     [ "$fancy" = 1 ] || return 0
-    awk -v tc="$true" -v cols="$cols" -v rows="$rows" "$awk_ui"'
+    awk -v tc="$true" -v cols="$cols" "$awk_ui"'
     function draw(a, n, w,    i, x, ch, line) { # the gradient runs over w columns
         for (i = 1; i <= n; i++) {
             line = "  "
@@ -109,16 +108,10 @@ header() {
         f[5] = "##|     ##|     ##a==##|##| ##| ##|##a====d c===##b"
         f[6] = "##|     ##|     c######|##| ##| ##|c######b######ad"
         f[7] = "c=d     c=d      c=====dc=d c=d c=d c=====dc=====d "
-        s[1] = "aeb imj iqj imj imj imj qim e   q ij  qmj imj a=b e a=b qmj imj iqj imj imj"
-        s[2] = " |  n n nnn omp kmj op  orj |   n orj oql op  g=h | gh  oql omp nnn op  kmj"
-        s[3] = " f  kml r r r r kml kml r r f=d r kml rkm kml f f f c   rkm r r r r kml kml"
-        g["#"] = "█"; g["a"] = "╔"; g["b"] = "╗"; g["c"] = "╚"; g["d"] = "╝"; g["="] = "═"; g["|"] = "║";
-        g["e"] = "╦"; g["f"] = "╩"; g["g"] = "╠"; g["h"] = "╣";
-        g["i"] = "┌"; g["j"] = "┐"; g["k"] = "└"; g["l"] = "┘"; g["m"] = "─"; g["n"] = "│"; g["o"] = "├"; g["p"] = "┤"; g["q"] = "┬"; g["r"] = "┴"; g[" "] = " "
+        g["#"] = "█"; g["a"] = "╔"; g["b"] = "╗"; g["c"] = "╚"; g["d"] = "╝"; g["="] = "═"; g["|"] = "║"; g[" "] = " "
         print ""
         if (cols >= 99) { draw(tl, 7, 95); draw(af, 7, 95); print "" }
-        else if (cols >= 64 && rows >= 34) { draw(t, 7, 60); draw(la, 7, 60); draw(f, 7, 60); print "" }
-        else if (cols >= 79) { draw(s, 3, 75); print "" }
+        else if (cols >= 64) { draw(t, 7, 60); draw(la, 7, 60); draw(f, 7, 60); print "" }
         else {
             name = "TomasekLibreAIFrames"; n = length(name); line = "  \033[1m"
             for (x = 1; x <= n; x++) line = line grad((x - 1) / (n - 1)) substr(name, x, 1)

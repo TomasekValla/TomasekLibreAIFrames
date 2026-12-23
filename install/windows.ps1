@@ -38,7 +38,7 @@ function Format-TlSize([double]$b) {
 }
 function Format-TlTime([double]$s) { if ($s -lt 59.5) { "{0:0}s" -f $s } else { "{0}m {1}s" -f [Math]::Floor($s / 60), [Math]::Floor($s % 60) } }
 
-# The name as big as the window allows (in two or three lines, in one small line, or as plain text), then what is going on
+# The name as big as the window allows (in two or three lines, or as plain text), then what is going on
 function Show-TlHeader([string]$what) {
     if (-not $tlFancy) { return }
     $tl = @(
@@ -86,18 +86,10 @@ function Show-TlHeader([string]$what) {
         "##|     ##|     c######|##| ##| ##|c######b######ad",
         "c=d     c=d      c=====dc=d c=d c=d c=====dc=====d "
     )
-    $small = @(
-        "aeb imj iqj imj imj imj qim e   q ij  qmj imj a=b e a=b qmj imj iqj imj imj",
-        " |  n n nnn omp kmj op  orj |   n orj oql op  g=h | gh  oql omp nnn op  kmj",
-        " f  kml r r r r kml kml r r f=d r kml rkm kml f f f c   rkm r r r r kml kml"
-    )
-    $glyph = @{ "#" = 0x2588; "a" = 0x2554; "b" = 0x2557; "c" = 0x255A; "d" = 0x255D; "=" = 0x2550; "|" = 0x2551
-        "e" = 0x2566; "f" = 0x2569; "g" = 0x2560; "h" = 0x2563
-        "i" = 0x250C; "j" = 0x2510; "k" = 0x2514; "l" = 0x2518; "m" = 0x2500; "n" = 0x2502; "o" = 0x251C; "p" = 0x2524; "q" = 0x252C; "r" = 0x2534 }
+    $glyph = @{ "#" = 0x2588; "a" = 0x2554; "b" = 0x2557; "c" = 0x255A; "d" = 0x255D; "=" = 0x2550; "|" = 0x2551 }
     $cols = $Host.UI.RawUI.WindowSize.Width
     $w, $lines = if ($cols -ge 99) { 95, ($tl + $af) }
-        elseif ($cols -ge 64 -and $Host.UI.RawUI.WindowSize.Height -ge 34) { 60, ($t + $la + $f) }
-        elseif ($cols -ge 79) { 75, $small }
+        elseif ($cols -ge 64) { 60, ($t + $la + $f) }
         else { 0, @() }
     Write-Host ""
     foreach ($row in $lines) {
