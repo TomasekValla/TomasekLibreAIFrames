@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub enum Ai {
     DirectMl,
     CoreMl,
+    /// Apple Neural Engine for the models that fit it; everything else on the GPU.
+    AppleNpu,
     WebGpu,
     TensorRt,
     Cuda,
@@ -16,7 +18,8 @@ impl Ai {
     pub fn label(self) -> &'static str {
         match self {
             Ai::DirectMl => "DirectML (GPU)",
-            Ai::CoreMl => "CoreML (Apple GPU / Neural Engine)",
+            Ai::CoreMl => "CoreML (Apple GPU)",
+            Ai::AppleNpu => crate::tr!("Neural Engine (NPU) + grafika", "Neural Engine (NPU) + GPU"),
             Ai::WebGpu => "WebGPU (GPU via Vulkan / Metal)",
             Ai::TensorRt => "TensorRT (NVIDIA)",
             Ai::Cuda => "CUDA (NVIDIA)",
@@ -29,6 +32,7 @@ impl Ai {
         match self {
             Ai::DirectMl => "DirectML",
             Ai::CoreMl => "CoreML",
+            Ai::AppleNpu => "Apple NPU",
             Ai::WebGpu => "WebGPU",
             Ai::TensorRt => "TensorRT",
             Ai::Cuda => "CUDA",
@@ -40,7 +44,11 @@ impl Ai {
     pub fn hint(self) -> &'static str {
         match self {
             Ai::DirectMl => crate::tr!("Jakákoli DirectX 12 grafika na Windows (AMD, NVIDIA, Intel).", "Any DirectX 12 GPU on Windows (AMD, NVIDIA, Intel)."),
-            Ai::CoreMl => crate::tr!("GPU a Neural Engine u Apple Silicon.", "Apple Silicon GPU and Neural Engine."),
+            Ai::CoreMl => crate::tr!("Grafika v Apple Silicon.", "The GPU in Apple Silicon."),
+            Ai::AppleNpu => crate::tr!(
+                "Zkušební. AnimeJaNai, Ani4K a Real-ESRGAN AnimeVideo běží na NPU, ostatní modely (i RIFE) na grafice. První spuštění modelu může trvat déle.",
+                "Experimental. AnimeJaNai, Ani4K and Real-ESRGAN AnimeVideo run on the NPU, other models (RIFE too) on the GPU. The first start of a model can take longer."
+            ),
             Ai::WebGpu => crate::tr!("Jakákoli moderní grafika. Novější backend; když model selže, appka přepne na CPU.", "Any modern GPU. Newer backend; if a model fails, the app falls back to the CPU."),
             Ai::TensorRt => crate::tr!("Nejrychlejší na NVIDIA, ale první běh každého modelu a velikosti kompiluje engine (může trvat minuty).", "Fastest on NVIDIA, but the first run of each model and size compiles an engine (can take minutes)."),
             Ai::Cuda => crate::tr!("Grafiky NVIDIA. Potřebuje nainstalovanou CUDA 13 a cuDNN.", "NVIDIA GPUs. Needs CUDA 13 and cuDNN installed."),
@@ -68,7 +76,7 @@ pub fn available() -> Vec<Ai> {
     #[cfg(any(feature = "webgpu", target_os = "macos"))]
     v.push(Ai::WebGpu);
     #[cfg(target_os = "macos")]
-    v.push(Ai::CoreMl);
+    v.extend([Ai::CoreMl, Ai::AppleNpu]);
     v.push(Ai::Cpu);
     v
 }
@@ -85,6 +93,25 @@ pub fn resolve(wanted: Option<Ai>) -> Ai {
     }
 }
 
+/// Models that run on the Neural Engine as a whole. The others use operations Core ML does not have in the
+/// format the Neural Engine accepts (RIFE: GridSample), so they would be cut into pieces and get slower.
+pub fn fits_npu(model: &std::path::Path) -> bool {
+    let name = model.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    ["animejanai", "ani4k", "realesr-animevideo"].iter().any(|n| name.starts_with(n))
+}
+
+/// The Neural Engine only computes in 16-bit floats. An ML Program keeps the 32-bit types of our models and
+/// would silently stay on the CPU or GPU; the older NeuralNetwork format lets Core ML pick the precision.
+#[cfg(target_os = "macos")]
+fn npu_provider(cache_dir: &std::path::Path) -> ort::ep::ExecutionProviderDispatch {
+    ort::ep::CoreML::default()
+        .with_model_format(ort::ep::coreml::ModelFormat::NeuralNetwork)
+        .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndNeuralEngine)
+        .with_model_cache_dir(cache_dir.join("coreml-npu").to_string_lossy())
+        .build()
+        .error_on_failure()
+}
+
 /// Execution providers for a session. `error_on_failure` so a broken GPU setup is reported instead of silently
 /// running on the CPU - the caller decides about the CPU fallback.
 /// `nchw`: WebGPU with the NCHW layout. Its default NHWC convolution computes wrong results for some
@@ -98,8 +125,7 @@ pub fn providers(ai: Ai, device: i32, cache_dir: &std::path::Path, nchw: bool) -
         #[cfg(target_os = "macos")]
         Ai::CoreMl => vec![ort::ep::CoreML::default()
             .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
-            // GPU + CPU: compiling for the Neural Engine took minutes and gigabytes of memory per model on an
-            // M4 and still failed. TLAF_COREML_UNITS=all|ane|gpu|cpu to experiment.
+            // TLAF_COREML_UNITS=all|ane|gpu|cpu to experiment. The Neural Engine has its own backend below.
             .with_compute_units(match std::env::var("TLAF_COREML_UNITS").ok().as_deref() {
                 Some("all") => ort::ep::coreml::ComputeUnits::All,
                 Some("ane") => ort::ep::coreml::ComputeUnits::CPUAndNeuralEngine,
@@ -109,6 +135,8 @@ pub fn providers(ai: Ai, device: i32, cache_dir: &std::path::Path, nchw: bool) -
             .with_model_cache_dir(cache_dir.join("coreml").to_string_lossy())
             .build()
             .error_on_failure()],
+        #[cfg(target_os = "macos")]
+        Ai::AppleNpu => vec![npu_provider(cache_dir)],
         #[cfg(any(feature = "webgpu", target_os = "macos"))]
         Ai::WebGpu => {
             let ep = ort::ep::WebGPU::default();
@@ -131,5 +159,17 @@ pub fn providers(ai: Ai, device: i32, cache_dir: &std::path::Path, nchw: bool) -
         #[cfg(feature = "migraphx")]
         Ai::MiGraphX => vec![ort::ep::MIGraphX::default().with_device_id(device.max(0)).build().error_on_failure()],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_simple_upscalers_go_to_the_neural_engine() {
+        let fits = |m: &str| fits_npu(std::path::Path::new(m));
+        assert!(fits("RealESRGANv2/animejanaiV3-HD-L2.onnx") && fits("RealESRGANv2/Ani4Kv2-G6i2-Compact.onnx"));
+        assert!(!fits("rife_v2/rife_v4.26_heavy.onnx") && !fits("cugan/pro-conservative-up2x.onnx"));
     }
 }

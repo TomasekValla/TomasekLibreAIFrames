@@ -512,6 +512,21 @@ pub fn decode_cmd(settings: &Settings, input: &Path, probe: &Probe, fmt: PipeFmt
     c
 }
 
+/// One picture of the video at `time` seconds, scaled to `w` x `h`, as RGBA8.
+pub fn grab(settings: &Settings, input: &Path, time: f64, w: u32, h: u32) -> Result<Vec<u8>> {
+    let out = command(tool(settings, "ffmpeg"))
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &format!("{:.3}", time.max(0.0))])
+        .arg("-i")
+        .arg(input)
+        .args(["-map", "0:v:0", "-an", "-sn", "-frames:v", "1", "-vf", &format!("scale={w}:{h}")])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()?;
+    if out.stdout.len() != (w * h * 4) as usize {
+        return Err(anyhow!("no picture at {time:.1} s {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
+}
+
 pub struct EncodeJob<'a> {
     pub input: &'a Path,
     pub output: &'a Path,
@@ -523,6 +538,8 @@ pub struct EncodeJob<'a> {
     pub probe: &'a Probe,
     pub engine: Engine,
     pub encoder: &'static str,
+    /// Only a part of the input was decoded: (start, length) in seconds, so audio and subtitles match it.
+    pub part: Option<(f64, f64)>,
 }
 
 pub fn encode_cmd(settings: &Settings, sys: &System, job: &EncodeJob) -> Command {
@@ -537,6 +554,9 @@ pub fn encode_cmd(settings: &Settings, sys: &System, job: &EncodeJob) -> Command
     }
     c.args(["-f", "rawvideo", "-pix_fmt", job.fmt.name(), "-s", &format!("{}x{}", job.width, job.height)]);
     c.args(["-framerate", &format!("{}/{}", job.fps.0, job.fps.1), "-i", "-"]);
+    if let Some((start, len)) = job.part {
+        c.args(["-ss", &format!("{start:.3}"), "-t", &format!("{len:.3}")]);
+    }
     c.arg("-i").arg(job.input);
     c.args(["-map", "0:v:0"]);
     let container = e.container.as_str();
@@ -556,6 +576,10 @@ pub fn encode_cmd(settings: &Settings, sys: &System, job: &EncodeJob) -> Command
     }
     if e.copy_subs && job.probe.has_subs && container == "mkv" {
         c.args(["-map", "1:s?", "-c:s", "copy"]);
+    }
+    if job.part.is_some() {
+        // Copied audio and subtitles otherwise start at the video keyframe before the part (out of sync in MKV).
+        c.args(["-copypriorss", "0"]);
     }
     let pix = pix_fmt(eng, &e.codec, e.ten_bit, e.speed == Speed::Quality);
     c.args(["-vf", &video_filter(eng, job.final_size, pix)]);

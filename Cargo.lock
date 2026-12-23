@@ -3487,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "tomasek-libre-ai-frames"
-version = "0.9.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "eframe",

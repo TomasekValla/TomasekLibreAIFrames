@@ -20,16 +20,6 @@ pub enum Content {
     Any,
 }
 
-impl Content {
-    pub fn label(self) -> &'static str {
-        match self {
-            Content::Anime => "anime",
-            Content::RealLife => "real life",
-            Content::Any => "anime + real life",
-        }
-    }
-}
-
 pub struct Entry {
     /// Path inside the models folder (forward slashes); also the settings key.
     pub id: &'static str,
@@ -87,24 +77,24 @@ pub const CATALOG: &[Entry] = &[
         download_size: 20_936_472, size: 22_538_831, sha256: "610b5de57cdcfbcce9914c23e60a1cd357779a6f9582a1bcfcb035f8eb38509b", recommended: false },
     // ---- anime upscaling ----
     Entry { id: "RealESRGANv2/animejanaiV3-HD-L2.onnx", name: "AnimeJaNai V3 HD L2", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.8, speed: 4, mb_per_mp: 800.0,
-        desc: "Anime 1080p -> 4K. Balanced cleanup and sharpening. The best all-round anime choice.",
-        license: "see source", source: "https://github.com/the-database/mpv-upscale-2x_animejanai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L2.onnx"),
+        desc: "Anime 1080p to 4K. Balanced cleanup and sharpening. The best all-round anime choice.",
+        license: "CC BY-NC-SA 4.0", source: "https://github.com/the-database/mpv-AnimeJaNai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L2.onnx"),
         download_size: 3_524_861, size: 1_224_302, sha256: "5efe1a8d65e02e09b5d408202477f009a6653e386ee3757105e541774879bdc1", recommended: true },
     Entry { id: "RealESRGANv2/Ani4Kv2-G6i2-Compact.onnx", name: "Ani4K v2 Compact", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.7, speed: 3, mb_per_mp: 800.0,
         desc: "Anime 2x with crisper lines than AnimeJaNai. Best on clean Blu-ray sources.",
-        license: "see source", source: "https://openmodeldb.info/models/2x-Ani4Kv2-G6i2-Compact", url: url!(VSMLRT, "/contrib-models/ani4k_v2_v2.7z"), inner: Some("RealESRGANv2/Ani4Kv2-G6i2-Compact.onnx"),
+        license: "CC BY-NC 4.0", source: "https://openmodeldb.info/models/2x-Ani4Kv2-G6i2-Compact", url: url!(VSMLRT, "/contrib-models/ani4k_v2_v2.7z"), inner: Some("RealESRGANv2/Ani4Kv2-G6i2-Compact.onnx"),
         download_size: 2_831_401, size: 2_412_908, sha256: "82e533a8c534d37ee19600a1661d59dfb57f911d809539418cfa4329920f7085", recommended: false },
     Entry { id: "RealESRGANv2/animejanaiV3-HD-L3.onnx", name: "AnimeJaNai V3 HD L3", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.6, speed: 3, mb_per_mp: 800.0,
-        desc: "Anime 1080p -> 4K. Strongest cleanup - for noisy or heavily compressed sources.",
-        license: "see source", source: "https://github.com/the-database/mpv-upscale-2x_animejanai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L3.onnx"),
+        desc: "Anime 1080p to 4K. Strongest cleanup - for noisy or heavily compressed sources.",
+        license: "CC BY-NC-SA 4.0", source: "https://github.com/the-database/mpv-AnimeJaNai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L3.onnx"),
         download_size: 3_524_861, size: 2_412_148, sha256: "babd3dd2904d74d0d24f7468f25dd39fc65fa825d4ea43b2cb30e13b8d39cc31", recommended: false },
     Entry { id: "cugan/pro-conservative-up2x.onnx", name: "Real-CUGAN Pro 2x", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.4, speed: 2, mb_per_mp: 2500.0,
         desc: "Anime 2x, very faithful lines, gentle on detail. Good for older anime. (Part of a large 850 MB pack.)",
         license: "MIT", source: "https://github.com/bilibili/ailab/tree/main/Real-CUGAN", url: PACK, inner: Some("models/cugan/pro-conservative-up2x.onnx"),
         download_size: PACK_SIZE, size: 5_148_695, sha256: "391a30605ca4101b54ff968728512b344ef277d8dbd1f686b12f0bf6c0c2d9e8", recommended: false },
     Entry { id: "RealESRGANv2/animejanaiV3-HD-L1.onnx", name: "AnimeJaNai V3 HD L1", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.3, speed: 5, mb_per_mp: 500.0,
-        desc: "Anime 1080p -> 4K. Mildest cleanup and fastest, keeps the most original detail.",
-        license: "see source", source: "https://github.com/the-database/mpv-upscale-2x_animejanai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L1.onnx"),
+        desc: "Anime 1080p to 4K. Mildest cleanup and fastest, keeps the most original detail.",
+        license: "CC BY-NC-SA 4.0", source: "https://github.com/the-database/mpv-AnimeJaNai", url: url!(VSMLRT, "/contrib-models/AnimeJaNai_v3.7z"), inner: Some("RealESRGANv2/animejanaiV3-HD-L1.onnx"),
         download_size: 3_524_861, size: 186_004, sha256: "d328ff0b2fc36145af167093d951ac6fd577e8be26fe0e48764557ac94e03877", recommended: false },
     Entry { id: "cugan/up2x-latest-conservative.onnx", name: "Real-CUGAN 2x", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.2, speed: 2, mb_per_mp: 2500.0,
         desc: "Anime 2x, conservative. (Part of a large 850 MB pack.)",
@@ -112,14 +102,14 @@ pub const CATALOG: &[Entry] = &[
         download_size: PACK_SIZE, size: 5_148_559, sha256: "555bca3eb90caa37c7e1a02aec9cda3ca8479f252746c1885d382f87312f651c", recommended: false },
     Entry { id: "RealESRGANv2/Ani4Kv2-G6i2-UltraCompact.onnx", name: "Ani4K v2 UltraCompact", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.1, speed: 4, mb_per_mp: 600.0,
         desc: "Anime 2x, fast version of Ani4K.",
-        license: "see source", source: "https://openmodeldb.info/models/2x-Ani4Kv2-G6i2-UltraCompact", url: url!(VSMLRT, "/contrib-models/ani4k_v2_v2.7z"), inner: Some("RealESRGANv2/Ani4Kv2-G6i2-UltraCompact.onnx"),
+        license: "CC BY-NC 4.0", source: "https://openmodeldb.info/models/2x-Ani4Kv2-G6i2-UltraCompact", url: url!(VSMLRT, "/contrib-models/ani4k_v2_v2.7z"), inner: Some("RealESRGANv2/Ani4Kv2-G6i2-UltraCompact.onnx"),
         download_size: 2_831_401, size: 1_224_535, sha256: "7bcc365d2c3a474402eecdd0f98c861e4dcbe5b08cdb7300e53283b7bdf61b5a", recommended: false },
     Entry { id: "cugan/up2x-latest-no-denoise.onnx", name: "Real-CUGAN 2x no-denoise", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 8.1, speed: 2, mb_per_mp: 2500.0,
         desc: "Anime 2x without denoising, for very clean sources. (Part of a large 850 MB pack.)",
         license: "MIT", source: "https://github.com/bilibili/ailab/tree/main/Real-CUGAN", url: PACK, inner: Some("models/cugan/up2x-latest-no-denoise.onnx"),
         download_size: PACK_SIZE, size: 5_148_559, sha256: "3587278c3a7e62bbcb00a23b4de291ff906f62a88856ee457cbe4211cc593574", recommended: false },
     Entry { id: "cugan/up4x-latest-conservative.onnx", name: "Real-CUGAN 4x", kind: Kind::Upscale, content: Content::Anime, scale: Some(4), quality: 7.9, speed: 1, mb_per_mp: 5000.0,
-        desc: "Anime 4x (480p/720p -> 4K). (Part of a large 850 MB pack.)",
+        desc: "Anime 4x (480p/720p to 4K). (Part of a large 850 MB pack.)",
         license: "MIT", source: "https://github.com/bilibili/ailab/tree/main/Real-CUGAN", url: PACK, inner: Some("models/cugan/up4x-latest-conservative.onnx"),
         download_size: PACK_SIZE, size: 5_638_021, sha256: "7c109b9ccac88044a129ef6065be3efd1c45b73c0815ff208da79383af67507a", recommended: false },
     Entry { id: "cugan/up2x-latest-denoise3x.onnx", name: "Real-CUGAN 2x denoise", kind: Kind::Upscale, content: Content::Anime, scale: Some(2), quality: 7.8, speed: 2, mb_per_mp: 2500.0,
@@ -133,17 +123,53 @@ pub const CATALOG: &[Entry] = &[
     // ---- real-life upscaling ----
     Entry { id: "real/2xPublic_realplksr_dysample_layernorm_real_fp32_op17.onnx", name: "RealPLKSR 2x Real", kind: Kind::Upscale, content: Content::RealLife, scale: Some(2), quality: 8.7, speed: 1, mb_per_mp: 2000.0,
         desc: "Real footage 2x, newest model here (2025). Natural look without invented detail. Very slow for video: it only accepts 256 px tiles, and on DirectML (Windows) it runs about 2x slower again to avoid a driver stripe defect.",
-        license: "see source", source: "https://github.com/Phhofm/models/releases/tag/2xPublic_realplksr_dysample_layernorm_real", url: url!(PHH, "/2xPublic_realplksr_dysample_layernorm_real/2xPublic_realplksr_dysample_layernorm_real_fp32_op17.onnx"), inner: None,
+        license: "Apache-2.0", source: "https://github.com/Phhofm/models/releases/tag/2xPublic_realplksr_dysample_layernorm_real", url: url!(PHH, "/2xPublic_realplksr_dysample_layernorm_real/2xPublic_realplksr_dysample_layernorm_real_fp32_op17.onnx"), inner: None,
         download_size: 29_792_727, size: 29_792_727, sha256: "4c5c658893c927af11238d4aa767a7cb0bfcae773b98a7da3a6c486efa024f5f", recommended: false },
     Entry { id: "real/4xNomos2_otf_esrgan_fp16_opset17.onnx", name: "Nomos2 OTF ESRGAN 4x", kind: Kind::Upscale, content: Content::RealLife, scale: Some(4), quality: 8.5, speed: 1, mb_per_mp: 7000.0,
         desc: "Real footage 4x, robust against noise, blur and compression. Heavy.",
-        license: "see source", source: "https://github.com/Phhofm/models/releases/tag/4xNomos2_otf_esrgan", url: url!(PHH, "/4xNomos2_otf_esrgan/4xNomos2_otf_esrgan_fp16_opset17.onnx"), inner: None,
+        license: "CC BY 4.0", source: "https://github.com/Phhofm/models/releases/tag/4xNomos2_otf_esrgan", url: url!(PHH, "/4xNomos2_otf_esrgan/4xNomos2_otf_esrgan_fp16_opset17.onnx"), inner: None,
         download_size: 33_606_054, size: 33_606_054, sha256: "b28be99ae7b924d5625f5a57e0ba974b872daf4add186477fad983828a8a3cc4", recommended: false },
     Entry { id: "real/4xNomos2_hq_mosr_fp32.onnx", name: "Nomos2 HQ MoSR 4x", kind: Kind::Upscale, content: Content::RealLife, scale: Some(4), quality: 8.0, speed: 1, mb_per_mp: 5000.0,
         desc: "Real footage 4x for good-quality sources. Heavy at video sizes (about 1 fps at 720p).",
-        license: "see source", source: "https://github.com/Phhofm/models/releases/tag/4xNomos2_hq_mosr", url: url!(PHH, "/4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx"), inner: None,
+        license: "CC BY 4.0", source: "https://github.com/Phhofm/models/releases/tag/4xNomos2_hq_mosr", url: url!(PHH, "/4xNomos2_hq_mosr/4xNomos2_hq_mosr_fp32.onnx"), inner: None,
         download_size: 17_288_863, size: 17_288_863, sha256: "f31fde6bd0e3475759aa5677d37b43b4e660d75e3629cd096bbc590feb746808", recommended: true },
 ];
+
+/// Licences that forbid commercial use of the model.
+pub fn non_commercial(license: &str) -> bool {
+    license.contains("-NC")
+}
+
+impl Entry {
+    /// Description in the language of the app.
+    pub fn about(&self) -> &'static str {
+        if crate::i18n::is_en() { self.desc } else { self.czech() }
+    }
+
+    fn czech(&self) -> &'static str {
+        match self.id.rsplit('/').next().unwrap_or("") {
+            "rife_v4.26_heavy.onnx" => "Celkově nejlepší. Nejnovější velký RIFE: čisté linky v anime, stabilní textury v reálných záběrech.",
+            "rife_v4.25_heavy.onnx" => "Předchozí velký model, největší síť. Někdy lepší u reálných záběrů s velkým pohybem.",
+            "rife_v4.26.onnx" => "Velmi dobrá kvalita, znatelně rychlejší než Heavy.",
+            "rife_v4.25_lite.onnx" => "Rychlý. Na náhledy, slabší grafiky nebo 8K a víc.",
+            "animejanaiV3-HD-L2.onnx" => "Anime z 1080p do 4K. Vyvážené čištění a ostření, nejlepší univerzální volba pro anime.",
+            "Ani4Kv2-G6i2-Compact.onnx" => "Anime 2×, ostřejší linky než AnimeJaNai. Nejlepší na čisté zdroje z Blu-ray.",
+            "animejanaiV3-HD-L3.onnx" => "Anime z 1080p do 4K. Nejsilnější čištění, pro zašuměné nebo hodně komprimované zdroje.",
+            "pro-conservative-up2x.onnx" => "Anime 2×, velmi věrné linky, šetrný k detailům. Dobrý na starší anime. (Součást velkého balíku 850 MB.)",
+            "animejanaiV3-HD-L1.onnx" => "Anime z 1080p do 4K. Nejjemnější čištění a nejrychlejší, nechá nejvíc původních detailů.",
+            "up2x-latest-conservative.onnx" => "Anime 2×, opatrný. (Součást velkého balíku 850 MB.)",
+            "Ani4Kv2-G6i2-UltraCompact.onnx" => "Anime 2×, rychlá verze Ani4K.",
+            "up2x-latest-no-denoise.onnx" => "Anime 2× bez odšumění, pro velmi čisté zdroje. (Součást velkého balíku 850 MB.)",
+            "up4x-latest-conservative.onnx" => "Anime 4× (480p a 720p do 4K). (Součást velkého balíku 850 MB.)",
+            "up2x-latest-denoise3x.onnx" => "Anime 2× se silným odšuměním pro zašuměné zdroje. (Součást velkého balíku 850 MB.)",
+            "realesr-animevideov3.onnx" => "Anime 4×, velmi rychlý, ale vyhlazuje textury. (Součást velkého balíku 850 MB.)",
+            "2xPublic_realplksr_dysample_layernorm_real_fp32_op17.onnx" => "Reálné záběry 2×, nejnovější model tady (2025). Přirozený vzhled bez vymyšlených detailů. Na video velmi pomalý, na Windows ještě asi dvakrát pomalejší.",
+            "4xNomos2_otf_esrgan_fp16_opset17.onnx" => "Reálné záběry 4×, odolný proti šumu, rozmazání a kompresi. Náročný.",
+            "4xNomos2_hq_mosr_fp32.onnx" => "Reálné záběry 4× pro kvalitní zdroje. Na video náročný (asi 1 snímek za sekundu při 720p).",
+            _ => self.desc,
+        }
+    }
+}
 
 pub fn entry(id: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|e| e.id == id)
@@ -488,4 +514,18 @@ fn extract_one(archive: &Path, inner: &str, to: &Path) -> Result<()> {
 pub fn delete(dir: &Path, id: &str) -> Result<()> {
     let p = dir.join(id);
     std::fs::remove_file(&p).with_context(|| format!("cannot delete {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_model_has_a_licence_and_a_czech_text() {
+        for e in CATALOG {
+            assert_ne!(e.czech(), e.desc, "{} has no Czech description", e.id);
+            assert!(!e.license.contains("see"), "{} has no licence", e.id);
+        }
+        assert!(non_commercial("CC BY-NC-SA 4.0") && !non_commercial("CC BY 4.0") && !non_commercial("MIT"));
+    }
 }

@@ -1,0 +1,57 @@
+name: Install check
+
+# Runs the install scripts the way a user does, against the newest published release. Start it by hand after a release:
+#   gh workflow run install-check.yml
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TERM: xterm-256color
+  COLORTERM: truecolor
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [webgpu, cpu]
+    steps:
+      - uses: actions/checkout@v4
+      # "script" gives the installer a real terminal, so its progress display runs too
+      - run: script -qec "stty cols 120 rows 40; sh install/linux.sh --pre --${{ matrix.build }}" /dev/null
+      - run: ~/.local/bin/TomasekLibreAIFrames --help
+      - name: Again, over the installed copy, without a terminal
+        run: sh install/linux.sh --pre --${{ matrix.build }} > log.txt; cat log.txt
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: script -q /dev/null sh -c "stty cols 120 rows 40; sh install/macos.sh --pre"
+      - run: |
+          app="$HOME/Applications/TomasekLibreAIFrames.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          "$app/Contents/MacOS/TomasekLibreAIFrames" --help
+      - name: Again, over the running copy, without a terminal
+        run: sh install/macos.sh --pre > log.txt; cat log.txt
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: ./install/windows.ps1 -Pre
+      - name: PowerShell 7, over the running copy
+        shell: pwsh
+        run: ./install/windows.ps1 -Pre
+      - shell: pwsh
+        run: |
+          $d = "$env:LOCALAPPDATA\Programs\TomasekLibreAIFrames"
+          $p = Start-Process "$d\TomasekLibreAIFrames.exe" -ArgumentList "--help" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "the installed program did not start (exit $($p.ExitCode))" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\TomasekLibreAIFrames.lnk")) { throw "no Start menu entry" }

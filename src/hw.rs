@@ -1,4 +1,7 @@
 // System detection (GPUs, CPU features, memory) and live memory usage, on Windows, Linux and macOS.
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Gpu {
@@ -17,6 +20,8 @@ pub struct System {
     pub threads: usize,
     pub ram: u64,
     pub cpu_name: String,
+    /// "Windows 11 Pro", "macOS 15.1 Sequoia", ...
+    pub os: String,
     /// Apple Silicon: GPU and CPU share one memory pool.
     pub unified_memory: bool,
 }
@@ -39,6 +44,7 @@ pub fn detect() -> System {
         threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         ram,
         cpu_name,
+        os: sysinfo::System::long_os_version().unwrap_or_default().trim_start_matches("Linux ").to_string(),
         unified_memory: unified,
     }
 }
@@ -72,9 +78,30 @@ impl System {
         self.gpus.iter().find(|g| g.index == index)
     }
 
+    /// Graphics and processor in as few letters as possible, for the top bar.
+    pub fn short_names(&self, device: i32) -> (String, String) {
+        let cpu = short_name(&self.cpu_name);
+        let gpu = match self.gpu(device) {
+            Some(_) if self.unified_memory => format!("{cpu} GPU"),
+            Some(g) => short_name(&g.name),
+            None => crate::tr!("žádná grafika", "no GPU").into(),
+        };
+        (gpu, cpu)
+    }
+
     pub fn gpu_name(&self, index: i32) -> String {
         self.gpu(index).map(|g| g.name.clone()).unwrap_or_else(|| format!("GPU {index}"))
     }
+}
+
+/// "AMD Ryzen 7 5800X 8-Core Processor" -> "Ryzen 7 5800X".
+fn short_name(n: &str) -> String {
+    let n = n.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let n = n.split(" @ ").next().unwrap_or("").split(" with ").next().unwrap_or("");
+    let drop = |w: &&str| !matches!(*w, "AMD" | "NVIDIA" | "GeForce" | "Processor" | "CPU" | "Graphics") && !w.ends_with("-Core");
+    let short = n.split_whitespace().filter(drop).collect::<Vec<_>>().join(" ");
+    // "AMD Radeon Graphics" and the like would lose too much.
+    if short.split(' ').count() < 2 { n.split_whitespace().collect::<Vec<_>>().join(" ") } else { short }
 }
 
 #[cfg(windows)]
@@ -159,7 +186,51 @@ pub struct MemUse {
     pub cpu_app: f32,
     /// GPU busy percent; `gpu_is_process` says whether it is this app only or the whole GPU.
     pub gpu: Option<f32>,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub gpu_is_process: bool,
+}
+
+/// GPU load and memory out of the "PerformanceStatistics" that `ioreg` prints on a Mac.
+#[cfg(any(target_os = "macos", test))]
+fn apple_gpu(ioreg: &str) -> (Option<f32>, Option<u64>) {
+    let num = |key: &str| {
+        let rest = &ioreg[ioreg.find(&format!("\"{key}\"="))? + key.len() + 3..];
+        rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u64>().ok()
+    };
+    (num("Device Utilization %").map(|v| v as f32), num("In use system memory"))
+}
+
+/// Measures in the background, so a slow counter never makes the window stutter.
+pub struct Live {
+    now: Arc<Mutex<MemUse>>,
+    pub device: Arc<AtomicI32>,
+    pub busy: Arc<AtomicBool>,
+}
+
+impl Live {
+    pub fn start(ctx: egui::Context) -> Self {
+        let l = Self { now: Default::default(), device: Default::default(), busy: Default::default() };
+        let (now, device, busy) = (l.now.clone(), l.device.clone(), l.busy.clone());
+        std::thread::spawn(move || {
+            let mut probe = MemProbe::new();
+            loop {
+                *now.lock().unwrap() = probe.sample(device.load(Ordering::Relaxed));
+                ctx.request_repaint();
+                // Every second while working, every 3 seconds otherwise.
+                for i in 0..12 {
+                    if i >= 4 && busy.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        });
+        l
+    }
+
+    pub fn now(&self) -> MemUse {
+        *self.now.lock().unwrap()
+    }
 }
 
 pub struct MemProbe {
@@ -191,15 +262,23 @@ impl MemProbe {
                 m.cpu_app = (p.cpu_usage() / cores).clamp(0.0, 100.0);
             }
         }
-        let (v, is_proc) = vram_used(device);
-        m.vram = v;
-        m.vram_is_process = is_proc;
+        #[cfg(not(target_os = "macos"))]
+        {
+            (m.vram, m.vram_is_process) = vram_used(device);
+        }
         #[cfg(windows)]
         {
             m.gpu = self.gpu.as_mut().and_then(|g| g.sample());
             m.gpu_is_process = true;
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = device;
+            if let Ok(o) = std::process::Command::new("/usr/sbin/ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output() {
+                (m.gpu, m.vram) = apple_gpu(&String::from_utf8_lossy(&o.stdout));
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             m.gpu = gpu_busy(device);
         }
@@ -274,6 +353,7 @@ impl Drop for GpuCounter {
 
 /// Whole-GPU busy percent on Linux (AMD sysfs or nvidia-smi); not available on macOS.
 #[cfg(not(windows))]
+#[cfg(not(target_os = "macos"))]
 fn gpu_busy(device: i32) -> Option<f32> {
     #[cfg(target_os = "linux")]
     {
@@ -289,7 +369,7 @@ fn gpu_busy(device: i32) -> Option<f32> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = device;
-        None
+        None // Windows counts per process, macOS reads load and memory together
     }
 }
 
@@ -319,6 +399,7 @@ pub fn vram_free_for_app(device: i32) -> Option<u64> {
 }
 
 /// VRAM in use: per process where the OS tells us (Windows), else the whole GPU.
+#[cfg(not(target_os = "macos"))]
 fn vram_used(device: i32) -> (Option<u64>, bool) {
     #[cfg(windows)]
     {
@@ -351,7 +432,7 @@ fn vram_used(device: i32) -> (Option<u64>, bool) {
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = device;
-        (None, false)
+        (None, false) // macOS: apple_gpu
     }
 }
 
@@ -362,6 +443,42 @@ pub fn fmt_bytes(b: u64) -> String {
     } else {
         format!("{:.0} MB", b as f64 / (1u64 << 20) as f64)
     }
+}
+
+/// The user's Downloads folder, also when it was moved to another drive or has a translated name.
+pub fn downloads_dir() -> std::path::PathBuf {
+    #[cfg(windows)]
+    let found = {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        unsafe {
+            SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            })
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let found = {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let conf = std::env::var("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config"));
+        std::fs::read_to_string(format!("{conf}/user-dirs.dirs")).ok().and_then(|t| xdg_download(&t, &home))
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let found: Option<String> = None;
+    found.map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+        std::path::Path::new(&home).join("Downloads")
+    })
+}
+
+/// XDG_DOWNLOAD_DIR="$HOME/Stažené" from the desktop's user-dirs.dirs.
+#[cfg(any(target_os = "linux", test))]
+fn xdg_download(conf: &str, home: &str) -> Option<String> {
+    let v = conf.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?.trim_matches('"').replace("$HOME", home);
+    // Pointing at the home folder itself means "not set".
+    (!v.is_empty() && v.trim_end_matches('/') != home).then_some(v)
 }
 
 /// Open a file manager at a file (selected) or folder.
@@ -388,4 +505,32 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_get_short() {
+        assert_eq!(short_name("AMD Ryzen 7 5800X 8-Core Processor"), "Ryzen 7 5800X");
+        assert_eq!(short_name("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), "Intel Core i7-9700K");
+        assert_eq!(short_name("NVIDIA GeForce RTX 3060"), "RTX 3060");
+        assert_eq!(short_name("AMD Radeon(TM) Graphics"), "AMD Radeon Graphics");
+        assert_eq!(short_name("Apple M4"), "Apple M4");
+    }
+
+    #[test]
+    fn linux_downloads_folder() {
+        let t = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Plocha\"\nXDG_DOWNLOAD_DIR=\"$HOME/Stažené\"\n";
+        assert_eq!(xdg_download(t, "/home/me").as_deref(), Some("/home/me/Stažené"));
+        assert_eq!(xdg_download("XDG_DOWNLOAD_DIR=\"$HOME/\"", "/home/me"), None);
+    }
+
+    #[test]
+    fn mac_gpu_statistics() {
+        let t = r#"  "PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=37,"In use system memory"=812351488,"Renderer Utilization %"=36}"#;
+        assert_eq!(apple_gpu(t), (Some(37.0), Some(812351488)));
+        assert_eq!(apple_gpu("nothing"), (None, None));
+    }
 }

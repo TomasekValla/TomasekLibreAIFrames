@@ -61,6 +61,51 @@ fn even(v: f64) -> u32 {
     ((v / 2.0).round() as u32 * 2).max(2)
 }
 
+/// Output rate for "N fps". Film and TV rates are slightly off the round numbers (23.976, 29.97, 59.94):
+/// when the target is within 0.15 % of a whole or half multiple of the source, that exact multiple is used
+/// (23.976 -> 47.952 for "48"). Every real frame then stays untouched instead of being re-interpolated.
+fn target_rate(in_fps: (u64, u64), target: f64) -> (u64, u64) {
+    let target = target.max(0.001);
+    let twice = target * 2.0 * in_fps.1 as f64 / in_fps.0 as f64;
+    let n = twice.round();
+    if n >= 2.0 && (twice - n).abs() / n < 0.0015 {
+        return reduce((in_fps.0 * n as u64, in_fps.1 * 2));
+    }
+    reduce(((target * 1000.0).round() as u64, 1000))
+}
+
+/// The box the output has to fit into. With `keep_aspect` the picture keeps its proportions (and a portrait
+/// video gets a portrait box), so one setting like "4K" is right for every video in the queue.
+fn target_size(s: &Settings, w: u32, h: u32) -> (u32, u32) {
+    let (tw, th) = (s.upscale.width.max(2), s.upscale.height.max(2));
+    if !s.upscale.keep_aspect {
+        return (tw / 2 * 2, th / 2 * 2);
+    }
+    let (tw, th) = if (w > h) != (tw > th) && w != h { (th, tw) } else { (tw, th) };
+    let k = (tw as f64 / w as f64).min(th as f64 / h as f64);
+    (even(w as f64 * k), even(h as f64 * k))
+}
+
+/// The part of a video to process, in seconds from its start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Range {
+    pub fn len(&self) -> f64 {
+        (self.end - self.start).max(0.0)
+    }
+}
+
+/// The probe of just that part: everything planned from it (frames, time, progress) then fits the part.
+pub fn probe_part(p: &Probe, range: Option<Range>) -> Probe {
+    let Some(r) = range else { return p.clone() };
+    let len = r.len().min((p.duration - r.start).max(0.0));
+    Probe { duration: len, frames: ((len * p.fps_f()).round() as u64).clamp(1, p.frames.max(1)), ..p.clone() }
+}
+
 pub fn plan(s: &Settings, p: &Probe, up_scale: u32) -> Plan {
     let in_fps = reduce(p.fps);
     let interp = s.interp.enabled;
@@ -72,7 +117,7 @@ pub fn plan(s: &Settings, p: &Probe, up_scale: u32) -> Plan {
                 let m = s.interp.multiplier.max(0.0001);
                 reduce(((in_fps.0 as f64 * m * 1000.0).round() as u64, in_fps.1 * 1000))
             }
-            FpsMode::TargetFps => reduce(((s.interp.target_fps.max(0.001) * 1000.0).round() as u64, 1000)),
+            FpsMode::TargetFps => target_rate(in_fps, s.interp.target_fps),
         }
     };
     let ratio = (out_fps.0 as f64 / out_fps.1 as f64) / (in_fps.0 as f64 / in_fps.1 as f64);
@@ -94,12 +139,12 @@ pub fn plan(s: &Settings, p: &Probe, up_scale: u32) -> Plan {
                 }
             }
             UpscaleTarget::Resolution => {
-                let (tw, th) = (s.upscale.width.max(2), s.upscale.height.max(2));
-                while w * up_scale.pow(passes) < tw || h * up_scale.pow(passes) < th {
+                let (tw, th) = target_size(s, w, h);
+                while up_scale > 1 && w * up_scale.pow(passes) < tw || h * up_scale.pow(passes) < th {
                     passes += 1;
                 }
                 passes = passes.max(1);
-                let fs = (tw / 2 * 2, th / 2 * 2);
+                let fs = (tw, th);
                 if fs != (w * up_scale.pow(passes), h * up_scale.pow(passes)) {
                     final_size = Some(fs);
                 }
@@ -139,6 +184,8 @@ pub struct Progress {
     pub started: Mutex<Instant>,
     /// Things the user should know about this job (fallbacks, chosen encoder, ...).
     pub notes: Mutex<Vec<String>>,
+    /// Backends the models really run on, for example "DirectML" or "CPU + DirectML".
+    pub ai: Mutex<String>,
 }
 
 impl Progress {
@@ -151,6 +198,7 @@ impl Progress {
             preview: Mutex::new(PreviewPair::default()),
             started: Mutex::new(Instant::now()),
             notes: Mutex::new(Vec::new()),
+            ai: Mutex::new(String::new()),
         })
     }
     fn set_stage(&self, s: impl Into<String>) {
@@ -282,6 +330,13 @@ impl Nets {
 }
 
 impl Nets {
+    fn used(&self) -> String {
+        let mut v: Vec<&str> = [&self.up, &self.it].into_iter().flatten().map(|(_, n)| n.used.short()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v.join(" + ")
+    }
+
     /// Which backend each model really runs on, and any fallback reasons.
     fn describe(&self) -> (String, Vec<String>) {
         let mut parts = Vec::new();
@@ -290,8 +345,8 @@ impl Nets {
             if let Some((_, net)) = n {
                 parts.push(format!("{what} on {}", net.used.short()));
                 if let Some(r) = &net.fallback_reason {
-                    let slower = if net.used == crate::backend::Ai::Cpu { " - much slower" } else { "" };
-                    notes.push(format!("The {what} model fell back from {} to {}{slower}. Reason: {r}", self.target.ai.short(), net.used.short()));
+                    let slower = if net.used == crate::backend::Ai::Cpu { crate::tr!(", mnohem pomaleji", ", much slower") } else { "" };
+                    notes.push(crate::trf!("Model ({what}) nešel spustit na {}, běží na {}{slower}. Důvod: {r}", "The {what} model could not run on {}, it runs on {}{slower}. Reason: {r}", self.target.ai.short(), net.used.short()));
                 }
             }
         }
@@ -546,9 +601,14 @@ pub struct JobResult {
     pub info: String,
 }
 
-pub fn output_path(s: &Settings, input: &Path, plan: &Plan) -> PathBuf {
+pub fn output_path(s: &Settings, input: &Path, plan: &Plan, range: Option<Range>) -> PathBuf {
     let parent = input.parent().unwrap_or(Path::new("."));
-    let stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let mut stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    if let Some(r) = range {
+        // A part never looks like the whole video: "Episode 01 (4.10-18.30)".
+        let t = |v: f64| crate::theme::fmt_dur(v).replace(':', ".");
+        stem.push_str(&format!(" ({}-{})", t(r.start), t(r.end)));
+    }
     let ext = &s.encode.container;
     let auto_suffix = || {
         let mut parts = Vec::new();
@@ -567,8 +627,8 @@ pub fn output_path(s: &Settings, input: &Path, plan: &Plan) -> PathBuf {
             (parent.parent().unwrap_or(parent).join(format!("{folder} Output")), s.output_suffix.clone())
         }
         OutputPlace::NextToInput => (parent.to_path_buf(), if s.output_suffix.is_empty() { auto_suffix() } else { s.output_suffix.clone() }),
-        OutputPlace::Custom => {
-            let dir = PathBuf::from(&s.output_dir);
+        OutputPlace::Custom | OutputPlace::Downloads => {
+            let dir = if s.output_place == OutputPlace::Downloads { crate::hw::downloads_dir() } else { PathBuf::from(&s.output_dir) };
             // Same folder as the input: a descriptive suffix instead of " (2)".
             let same = dir.canonicalize().ok().zip(parent.canonicalize().ok()).is_some_and(|(a, b)| a == b);
             (dir, if s.output_suffix.is_empty() && same { auto_suffix() } else { s.output_suffix.clone() })
@@ -583,72 +643,81 @@ pub fn output_path(s: &Settings, input: &Path, plan: &Plan) -> PathBuf {
     p
 }
 
-/// Process one video file. Blocks; run it on a worker thread.
-pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, prog: Arc<Progress>) -> Result<JobResult> {
-    let t0 = Instant::now();
-    *prog.started.lock().unwrap() = t0;
-    prog.done.store(0, Ordering::Relaxed);
-    prog.set_stage("Reading video info");
-    let probe = ffmpeg::probe(s, input)?;
-    let models_dir = PathBuf::from(&s.models_dir);
+/// Everything a job needs besides the settings: loaded once, used by the file job and the motion preview.
+struct Prepared {
+    s: Settings,
+    probe: Probe,
+    plan: Plan,
+    ai_info: String,
+    n_streams: usize,
+    fmt: PipeFmt,
+}
 
-    prog.set_stage("Loading AI models onto the GPU");
+fn prepare(s: &Settings, sys: &System, input: &Path, range: Option<Range>, prog: &Progress) -> Result<Prepared> {
+    prog.set_stage(crate::tr!("Čtu informace o videu", "Reading the video"));
+    let probe = probe_part(&ffmpeg::probe(s, input)?, range);
+    prog.set_stage(crate::tr!("Načítám AI modely", "Loading the AI models"));
     // One instance first, to learn the scale and the backend actually used.
-    let nets = Nets::load(s, sys, &models_dir)?;
+    let nets = Nets::load(s, sys, Path::new(&s.models_dir))?;
     let up_scale = nets.up.as_ref().map(|(_, n)| n.scale as u32).unwrap_or(1);
     let plan = plan(s, &probe, up_scale);
     prog.total.store(plan.out_frames, Ordering::Relaxed);
-    let resolved = with_resolved_order(s, &plan);
-    let s = &resolved;
+    let s = with_resolved_order(s, &plan);
     let (ai_info, notes) = nets.describe();
+    *prog.ai.lock().unwrap() = nets.used();
     for n in notes {
         prog.note(n);
     }
     nets.release();
+    let n_streams = streams_for_job(&s, sys, &plan);
+    let fmt = pipe_fmt(&s, &probe);
+    Ok(Prepared { s, probe, plan, ai_info, n_streams, fmt })
+}
 
-    prog.set_stage("Choosing the encoder");
+/// Process one video file (or a part of it). Blocks; run it on a worker thread.
+pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, range: Option<Range>, prog: Arc<Progress>) -> Result<JobResult> {
+    let t0 = Instant::now();
+    *prog.started.lock().unwrap() = t0;
+    prog.done.store(0, Ordering::Relaxed);
+    let job = prepare(s, sys, input, range, &prog)?;
+    let s = &job.s;
+    let plan = &job.plan;
+
+    prog.set_stage(crate::tr!("Vybírám enkodér", "Choosing the encoder"));
     let (osw, osh) = plan.out_size();
     let (engine, encoder) = ffmpeg::pick_encoder(s, caps, osw, osh)?;
     if let Some(e) = s.encode.engine {
         if e != engine {
-            prog.note(format!("{} could not encode this video, using {} ({encoder}) instead.", e.label(), engine.label()));
+            prog.note(crate::trf!("{} tohle video uložit neumí, použil se {} ({encoder}).", "{} could not encode this video, using {} ({encoder}) instead.", e.label(), engine.label()));
         }
     }
-    let n_streams = streams_for_job(s, sys, &plan);
-    let info = format!("{ai_info}, {n_streams} streams, {encoder}");
+    let info = format!("{}, {} streams, {encoder}", job.ai_info, job.n_streams);
 
-    let out = output_path(s, input, &plan);
+    let out = output_path(s, input, plan, range);
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).with_context(|| format!("cannot create {}", d.display()))?;
     }
     let part = out.with_extension(format!("{}.part", s.encode.container));
     // Deletes the unfinished file on every way out of this function except a finished rename.
     let _part_guard = crate::cleanup::PartGuard::new(&part);
-    let fmt = pipe_fmt(s, &probe);
     let (nw, nh) = plan.net_size;
-
-    // Workers: stage A upscales source frames (when upscaling comes first or there is no interpolation),
-    // stage B makes the output frames (interpolation, plus upscaling when it comes second).
-    let upscale = s.upscale.enabled && plan.up_passes > 0;
-    let up_first = s.order != Order::InterpolateFirst || !plan.interp;
-    let stage_a = upscale && up_first;
-    let stage_b = plan.interp;
-    prog.set_stage(format!("Loading {n_streams} model streams"));
-    let mut a_workers = Vec::new();
-    let mut b_workers = Vec::new();
-    for _ in 0..n_streams {
-        if stage_a {
-            a_workers.push(Nets::load_parts(s, sys, &models_dir, true, false)?);
-        }
-        if stage_b {
-            b_workers.push(Nets::load_parts(s, sys, &models_dir, !up_first, true)?);
-        }
-    }
 
     let mut enc = ffmpeg::encode_cmd(
         s,
         sys,
-        &EncodeJob { input, output: &part, width: nw, height: nh, final_size: plan.final_size, fps: plan.out_fps, fmt, probe: &probe, engine, encoder },
+        &EncodeJob {
+            input,
+            output: &part,
+            width: nw,
+            height: nh,
+            final_size: plan.final_size,
+            fps: plan.out_fps,
+            fmt: job.fmt,
+            probe: &job.probe,
+            engine,
+            encoder,
+            part: range.map(|r| (r.start, job.probe.duration)),
+        },
     )
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
@@ -666,7 +735,7 @@ pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, prog: Arc<
 
     // Encoder writer thread.
     let (etx, erx) = sync_channel::<Planar>(s.perf.queue.max(1));
-    let sixteen = fmt == PipeFmt::Rgb48;
+    let sixteen = job.fmt == PipeFmt::Rgb48;
     let writer = std::thread::spawn(move || -> std::io::Result<()> {
         for frame in erx {
             enc_in.write_all(&infer::to_interleaved(&frame, sixteen))?;
@@ -675,9 +744,72 @@ pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, prog: Arc<
         Ok(())
     });
 
+    let mut last_preview = Instant::now() - Duration::from_secs(10);
+    let result = render(&job, sys, input, range, &prog, |frame, before| {
+        if last_preview.elapsed() > Duration::from_millis(500) {
+            prog.publish(&before, &frame);
+            last_preview = Instant::now();
+        }
+        etx.send(frame).map_err(|_| anyhow!("the encoder stopped early"))
+    });
+
+    if result.is_err() {
+        // Killed first: the writer may be blocked on a full pipe.
+        let _ = enc.kill();
+    }
+    drop(etx);
+    let write_res = writer.join().unwrap_or(Ok(()));
+    let status = enc.wait();
+    let log = enc_log.join().unwrap_or_default();
+
+    match result {
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            if !prog.cancelled() && !log.trim().is_empty() {
+                return Err(anyhow!("{e}\nffmpeg: {}", log.trim()));
+            }
+            Err(e)
+        }
+        Ok(frames) => {
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&part);
+                return Err(anyhow!("writing to the encoder failed: {e}\n{log}"));
+            }
+            if !status.map(|st| st.success()).unwrap_or(false) {
+                let _ = std::fs::remove_file(&part);
+                return Err(anyhow!("encoding failed:\n{}", log.trim()));
+            }
+            std::fs::rename(&part, &out).with_context(|| format!("cannot rename to {}", out.display()))?;
+            Ok(JobResult { output: out, frames, secs: t0.elapsed().as_secs_f64(), info })
+        }
+    }
+}
+
+/// Decode, upscale and interpolate; `on_frame(output, nearest source frame)` gets every output frame in order.
+fn render(job: &Prepared, sys: &System, input: &Path, range: Option<Range>, prog: &Arc<Progress>, mut on_frame: impl FnMut(Planar, Arc<Planar>) -> Result<()>) -> Result<u64> {
+    let (s, plan, probe, fmt, n_streams) = (&job.s, &job.plan, &job.probe, job.fmt, job.n_streams);
+    let models_dir = PathBuf::from(&s.models_dir);
+    // Workers: stage A upscales source frames (when upscaling comes first or there is no interpolation),
+    // stage B makes the output frames (interpolation, plus upscaling when it comes second).
+    let upscale = s.upscale.enabled && plan.up_passes > 0;
+    let up_first = s.order != Order::InterpolateFirst || !plan.interp;
+    let stage_a = upscale && up_first;
+    let stage_b = plan.interp;
+    prog.set_stage(crate::tr!("Připravuji AI modely", "Getting the AI models ready"));
+    let mut a_workers = Vec::new();
+    let mut b_workers = Vec::new();
+    for _ in 0..n_streams {
+        if stage_a {
+            a_workers.push(Nets::load_parts(s, sys, &models_dir, true, false)?);
+        }
+        if stage_b {
+            b_workers.push(Nets::load_parts(s, sys, &models_dir, !up_first, true)?);
+        }
+    }
+
     let queue = s.perf.queue.max(n_streams * 2);
-    let (drx, mut dec) = spawn_decoder(s, input, &probe, fmt, None, None, queue, prog.clone())?;
-    prog.set_stage(format!("Processing ({info})"));
+    let (drx, mut dec) = spawn_decoder(s, input, probe, fmt, range.map(|r| r.start), range.map(|_| probe.frames), queue, prog.clone())?;
+    prog.set_stage(crate::tr!("Zpracovávám", "Processing"));
     let shared = Arc::new(s.clone());
     let plan_a = Arc::new(plan.clone());
 
@@ -757,20 +889,15 @@ pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, prog: Arc<
         rx
     };
 
-    // Ordered output -> preview, progress, encoder.
+    // Ordered output.
     let result = (|| -> Result<u64> {
         let mut sent = 0u64;
-        let mut last_preview = Instant::now() - Duration::from_secs(10);
         for item in out_rx.iter() {
             if prog.cancelled() {
                 return Err(anyhow!("cancelled"));
             }
             let (frame, before) = item?;
-            if last_preview.elapsed() > Duration::from_millis(500) {
-                prog.publish(&before, &frame);
-                last_preview = Instant::now();
-            }
-            etx.send(frame).map_err(|_| anyhow!("the encoder stopped early"))?;
+            on_frame(frame, before)?;
             sent += 1;
             prog.done.store(sent, Ordering::Relaxed);
         }
@@ -778,43 +905,58 @@ pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, prog: Arc<
     })();
     // A stop request also ends the decoder, which looks like a normal end of input to the loop above.
     let result = result.and_then(|n| if prog.cancelled() { Err(anyhow!("cancelled")) } else { Ok(n) });
-
-    drop(etx);
-    let write_res = writer.join().unwrap_or(Ok(()));
     if result.is_err() {
         let _ = dec.kill();
-        let _ = enc.kill();
     }
+    // Closing the output lets workers that wait for a free slot finish; joining them first could hang.
+    drop(out_rx);
     let _ = dec.wait();
-    let status = enc.wait();
-    let log = enc_log.join().unwrap_or_default();
     for h in a_handles.into_iter().chain(b_handles) {
         if let Ok(n) = h.join() {
             n.release();
         }
     }
+    result
+}
 
-    match result {
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            if !prog.cancelled() && !log.trim().is_empty() {
-                return Err(anyhow!("{e}\nffmpeg: {}", log.trim()));
-            }
-            Err(e)
-        }
-        Ok(frames) => {
-            if let Err(e) = write_res {
-                let _ = std::fs::remove_file(&part);
-                return Err(anyhow!("writing to the encoder failed: {e}\n{log}"));
-            }
-            if !status.map(|st| st.success()).unwrap_or(false) {
-                let _ = std::fs::remove_file(&part);
-                return Err(anyhow!("encoding failed:\n{}", log.trim()));
-            }
-            std::fs::rename(&part, &out).with_context(|| format!("cannot rename to {}", out.display()))?;
-            Ok(JobResult { output: out, frames, secs: t0.elapsed().as_secs_f64(), info })
-        }
+/// A short stretch of the video, before and after, kept in memory for playback in the window.
+pub struct Motion {
+    pub fps: f64,
+    pub start: f64,
+    pub size: (usize, usize),
+    /// One entry per output frame, RGB8. Neighbouring "before" entries share the same source frame.
+    pub before: Vec<Arc<Vec<u8>>>,
+    pub after: Vec<Vec<u8>>,
+}
+
+/// Memory for a motion preview; the picture size follows from it (2 s at 60 fps: about 1600 px wide).
+const MOTION_BYTES: f64 = 520e6;
+
+pub fn motion_preview(s: &Settings, sys: &System, input: &Path, range: Range, prog: Arc<Progress>) -> Result<Motion> {
+    *prog.started.lock().unwrap() = Instant::now();
+    let job = prepare(s, sys, input, Some(range), &prog)?;
+    let (ow, oh) = job.plan.out_size();
+    let frames = job.plan.out_frames as f64 + if job.plan.interp { job.probe.frames as f64 } else { job.plan.out_frames as f64 };
+    let px = (MOTION_BYTES / 3.0 / frames.max(1.0)).min(ow as f64 * oh as f64);
+    let k = (px / (ow as f64 * oh as f64)).sqrt().min(1920.0 / ow as f64).min(1.0);
+    let size = (((ow as f64 * k) as usize).max(2), ((oh as f64 * k) as usize).max(2));
+    let mut m = Motion { fps: job.plan.out_fps_f(), start: range.start, size, before: Vec::new(), after: Vec::new() };
+    let mut last: Option<Arc<Planar>> = None;
+    render(&job, sys, input, Some(range), &prog, |frame, before| {
+        m.after.push(infer::to_rgb8(&frame, size.0, size.1));
+        let same = last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &before));
+        let b = match m.before.last() {
+            Some(prev) if same => prev.clone(),
+            _ => Arc::new(infer::to_rgb8(&before, size.0, size.1)),
+        };
+        m.before.push(b);
+        last = Some(before);
+        Ok(())
+    })?;
+    if m.after.is_empty() {
+        return Err(anyhow!("no frames at this time"));
     }
+    Ok(m)
 }
 
 /// Before/after of a single frame at `time` seconds (the middle frame when interpolating), full resolution.
@@ -942,6 +1084,7 @@ pub fn estimate(s: &Settings, sys: &System, plan: &Plan, up: Option<&ModelInfo>,
     let cap = match ai {
         Ai::DirectMl => (2048.0 * 2048.0) / 1e6,
         Ai::WebGpu => (1536.0 * 1536.0) / 1e6,
+        Ai::AppleNpu | Ai::CoreMl => (768.0 * 768.0) / 1e6,
         _ => f32::MAX,
     };
     let mp = |w: u32, h: u32, tile: u32| -> f32 {
@@ -1025,9 +1168,9 @@ pub fn resolve_order(s: &Settings, plan: &Plan, up: Option<&ModelInfo>, it: Opti
     let up_first = n_in * up_one + n_new * out_mp * rife;
     let interp_first = n_out * up_one + n_new * in_mp * rife;
     if interp_first < up_first {
-        (Order::InterpolateFirst, format!("interpolate first - about {:.1}x faster here", up_first / interp_first.max(1e-9)))
+        (Order::InterpolateFirst, crate::trf!("nejdřív nové snímky, tady je to asi {:.1}× rychlejší", "new frames first, about {:.1}× faster here", up_first / interp_first.max(1e-9)))
     } else {
-        (Order::UpscaleFirst, format!("upscale first - about {:.1}x faster here", interp_first / up_first.max(1e-9)))
+        (Order::UpscaleFirst, crate::trf!("nejdřív zvětšení, tady je to asi {:.1}× rychlejší", "upscaling first, about {:.1}× faster here", interp_first / up_first.max(1e-9)))
     }
 }
 
@@ -1209,4 +1352,45 @@ pub fn eval_x4(s: &Settings, sys: &System, input: &Path, start: f64, groups: usi
         t_direct,
         t_rec
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(w: u32, h: u32, fps: (u64, u64)) -> Probe {
+        Probe { width: w, height: h, fps, frames: 1000, duration: 1000.0 * fps.1 as f64 / fps.0 as f64, ..Default::default() }
+    }
+
+    #[test]
+    fn round_fps_targets_use_exact_multiples() {
+        assert_eq!(target_rate((24000, 1001), 48.0), (48000, 1001));
+        assert_eq!(target_rate((24000, 1001), 60.0), (60000, 1001));
+        assert_eq!(target_rate((30000, 1001), 60.0), (60000, 1001));
+        assert_eq!(target_rate((24, 1), 60.0), (60, 1));
+        assert_eq!(target_rate((25, 1), 60.0), (60, 1));
+        assert_eq!(target_rate((24, 1), 100.0), (100, 1));
+    }
+
+    #[test]
+    fn a_resolution_target_keeps_the_proportions() {
+        let mut s = Settings::default();
+        s.upscale.enabled = true;
+        s.upscale.target = UpscaleTarget::Resolution;
+        let size = |s: &Settings, w, h| plan(s, &probe(w, h, (24, 1)), 2).out_size();
+        assert_eq!(size(&s, 1280, 720), (3840, 2160));
+        assert_eq!(size(&s, 1080, 1920), (2160, 3840), "portrait");
+        assert_eq!(size(&s, 1920, 800), (3840, 1600), "wide film");
+        s.upscale.keep_aspect = false;
+        assert_eq!(size(&s, 1920, 800), (3840, 2160));
+    }
+
+    #[test]
+    fn a_part_plans_only_its_own_frames() {
+        let p = probe(1280, 720, (25, 1));
+        let part = probe_part(&p, Some(Range { start: 10.0, end: 12.0 }));
+        assert_eq!((part.frames, part.duration), (50, 2.0));
+        assert_eq!(probe_part(&p, Some(Range { start: 39.0, end: 99.0 })).frames, 25, "clipped to the end");
+        assert_eq!(probe_part(&p, None).frames, 1000);
+    }
 }

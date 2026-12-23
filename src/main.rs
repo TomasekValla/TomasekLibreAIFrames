@@ -17,10 +17,14 @@ mod pipeline;
 mod settings;
 mod setup;
 mod shell;
+#[cfg(debug_assertions)]
+mod shot;
 mod theme;
+mod thumbs;
 mod tray;
+mod ui_main;
 mod ui_models;
-mod ui_settings;
+mod ui_options;
 mod update;
 
 fn main() -> eframe::Result<()> {
@@ -43,6 +47,11 @@ fn main() -> eframe::Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(100));
             role = instance::acquire();
         }
+    }
+    // Test runs stay on their own and never talk to a window that is already open.
+    #[cfg(debug_assertions)]
+    if shot::active() {
+        role = instance::Role::Primary;
     }
     if role == instance::Role::Secondary {
         let msg = instance::hand_over(&files);
@@ -76,6 +85,8 @@ fn main() -> eframe::Result<()> {
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(if cfg!(windows) { appicon::png_small() } else { appicon::png() }).unwrap_or_default())),
         ..Default::default()
     };
+    #[cfg(debug_assertions)]
+    let options = shot::adjust(options);
     eframe::run_native(
         "TomasekLibreAIFrames",
         options,

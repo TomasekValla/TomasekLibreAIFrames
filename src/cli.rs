@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub fn wanted() -> bool {
-    std::env::args().skip(1).any(|a| matches!(a.as_str(), "--process" | "--bench" | "--encoders" | "--still" | "--eval-x4" | "--fetch" | "--update" | "--help"))
+    std::env::args().skip(1).any(|a| matches!(a.as_str(), "--process" | "--bench" | "--encoders" | "--still" | "--motion" | "--eval-x4" | "--fetch" | "--update" | "--help"))
 }
 
 pub fn run() -> i32 {
@@ -22,6 +22,9 @@ pub fn run() -> i32 {
     let mut bench = Vec::new();
     let mut encoders = false;
     let mut still: Option<(PathBuf, f64, PathBuf)> = None;
+    let mut motion: Option<(PathBuf, f64)> = None;
+    let mut range: Option<pipeline::Range> = None;
+    let mut stop_after: Option<u64> = None;
     let mut eval: Option<(PathBuf, f64, usize)> = None;
     let mut i = 0;
     let next = |i: &mut usize| -> String {
@@ -32,7 +35,7 @@ pub fn run() -> i32 {
         match args[i].as_str() {
             "--help" => {
                 println!("--process FILE  --multiplier X  --fps X  --interp-model ID  --no-interp  --upscale ID  --upscale-res WxH  --tile N");
-                println!("--codec hevc|av1|h264|prores|ffv1  --engine auto|cpu|amf|nvenc|qsv|vaapi|videotoolbox  --quality 0-100  --out-dir DIR");
+                println!("--codec hevc|av1|h264|prores|ffv1  --engine auto|cpu|amf|nvenc|qsv|vaapi|videotoolbox  --quality 0-100  --out-dir DIR  --part START-END (seconds)");
                 println!("--bench MODEL_ID  --encoders  --eval-x4 FILE START_S GROUPS (x4 vs real frames of a high-fps clip)");
                 return 0;
             }
@@ -95,6 +98,16 @@ pub fn run() -> i32 {
                 let t = next(&mut i).parse().unwrap_or(0.0);
                 still = Some((f, t, PathBuf::from(next(&mut i))));
             }
+            "--motion" => {
+                // --motion FILE SECONDS : compute the 2 s motion preview and report its size and time
+                let f = PathBuf::from(next(&mut i));
+                motion = Some((f, next(&mut i).parse().unwrap_or(0.0)));
+            }
+            "--part" => {
+                // --part START-END in seconds, e.g. 12.5-20
+                range = next(&mut i).split_once('-').and_then(|(a, b)| Some(pipeline::Range { start: a.parse().ok()?, end: b.parse().ok()? }));
+            }
+            "--stop-after" => stop_after = next(&mut i).parse().ok(), // cancel after N frames (test)
             "--eval-x4" => {
                 // --eval-x4 FILE START_SECONDS GROUPS : x4 interpolation vs the real frames of a high-fps clip
                 let f = PathBuf::from(next(&mut i));
@@ -202,6 +215,20 @@ pub fn run() -> i32 {
             }
         }
     }
+    if let Some((f, t)) = motion {
+        let t0 = std::time::Instant::now();
+        match pipeline::motion_preview(&s, &sys, &f, pipeline::Range { start: t, end: t + 2.0 }, pipeline::Progress::new()) {
+            Ok(m) => {
+                let shared = m.before.windows(2).filter(|w| std::sync::Arc::ptr_eq(&w[0], &w[1])).count();
+                let mb = (m.after.len() + m.before.len() - shared) * m.size.0 * m.size.1 * 3 / 1_000_000;
+                println!("motion: {} frames at {:.3} fps, {}x{}, {} source frames, {mb} MB, {:.1} s", m.after.len(), m.fps, m.size.0, m.size.1, m.before.len() - shared, t0.elapsed().as_secs_f64());
+            }
+            Err(e) => {
+                eprintln!("motion failed: {e:#}");
+                code = 1;
+            }
+        }
+    }
     if let Some((f, t, out)) = still {
         match pipeline::preview_frame(&s, &sys, &f, t) {
             Ok((before, after)) => {
@@ -230,7 +257,7 @@ pub fn run() -> i32 {
         let prog = pipeline::Progress::new();
         let p2 = prog.clone();
         let (s2, sys2, caps2, in2) = (s.clone(), sys.clone(), caps.clone(), input.clone());
-        let h = std::thread::spawn(move || pipeline::run_job(&s2, &sys2, &caps2, &in2, p2));
+        let h = std::thread::spawn(move || pipeline::run_job(&s2, &sys2, &caps2, &in2, range, p2));
         let mut mem = hw::MemProbe::new();
         let mut peak_vram = 0u64;
         let mut peak_ram = 0u64;
@@ -246,6 +273,9 @@ pub fn run() -> i32 {
                 samples += 1;
             }
             let done = prog.done.load(Ordering::Relaxed);
+            if stop_after.is_some_and(|n| done >= n) {
+                prog.cancel.store(true, Ordering::Relaxed);
+            }
             let total = prog.total.load(Ordering::Relaxed);
             let el = prog.started.lock().unwrap().elapsed().as_secs_f64();
             println!("{} {done}/{total} {:.2} fps | {}", input.display(), done as f64 / el.max(0.1), prog.stage.lock().unwrap());

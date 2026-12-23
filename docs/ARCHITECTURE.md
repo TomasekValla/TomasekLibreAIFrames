@@ -62,12 +62,19 @@ All models are used in the ONNX format and executed by ONNX Runtime, which can t
 | System | Backend | Works with |
 |---|---|---|
 | Windows | DirectML | any DirectX 12 GPU (AMD, NVIDIA, Intel) |
-| macOS | CoreML | Apple Silicon GPU and Neural Engine |
+| macOS | WebGPU (Metal), CoreML | Apple Silicon GPU; optionally the Neural Engine, see below |
 | Linux | WebGPU / CUDA / MIGraphX | any Vulkan GPU / NVIDIA / AMD ROCm |
 | everywhere | CPU | slow, but always works |
 
 If a GPU backend cannot load a model or fails while running (for example out of memory), the app reloads the
 model on the CPU and continues - and tells you, because it will be much slower.
+
+**The Apple Neural Engine (experimental).** It only computes in 16-bit floats and knows fewer operations than a
+GPU. The small anime upscalers (AnimeJaNai, Ani4K, Real-ESRGAN AnimeVideo) use only operations it supports, so
+they can run there as a whole, handed over in the format that lets Core ML choose the precision. RIFE needs
+GridSample, which that format does not have, so it stays on the GPU. With "Neural Engine + GPU" chosen, both
+chips can work at the same time. The result is compared with the CPU once per model, like on every Mac backend.
+This is not the default until it has been measured on more Macs.
 
 ### 4. A silent DirectML bug, found and worked around
 
@@ -106,10 +113,19 @@ Before each job, the app test-encodes two frames at the real output size with th
 (old driver, no hardware support, or a size the GPU encoder cannot handle - most top out around 8K), it moves on
 to the next GPU encoder and finally to the CPU (x264, x265, SVT-AV1, with AVX-512 where the CPU has it).
 
-### 8. Honest model ranking
+### 8. Trying it before the long run
+
+The 2-second preview is not a simulation: it runs the same decoding, models and order as a real job, only the
+last station differs. Instead of an encoder, the frames go into memory (scaled down so that they stay under about
+500 MB) and are played before and after next to each other.
+
+Processing a part uses the same path too. FFmpeg seeks to the start, only the frames of that part are planned,
+and the original sound is cut to match.
+
+### 9. Honest model ranking
 
 - **Quality** is a curated score from public comparisons. It is an estimate, and the app says so.
-- **Speed and memory** are measured on your own computer with the Benchmark button. Until then they are marked
+- **Speed and memory** are measured on your own computer with the speed test. Until then they are marked
   "est.".
 - Every model shows its license and links to its source. Models are downloaded from their authors' releases and
   checked by SHA-256. They are not part of this repository.
@@ -131,5 +147,10 @@ to the next GPU encoder and finally to the CPU (x264, x265, SVT-AV1, with AVX-51
 | `src/backend.rs` | which AI backends this build contains |
 | `src/ffmpeg.rs` | probing, encoder detection and the fallback ladder |
 | `src/models.rs` | model catalog, licenses, downloads |
-| `src/app.rs`, `src/ui_*.rs` | the user interface |
+| `src/app.rs` | state of the window: queue, selection, preview, background work |
+| `src/ui_main.rs` | the main window: video, timeline, queue, step cards |
+| `src/ui_options.rs`, `src/ui_models.rs` | option panels, settings, models, first setup |
+| `src/theme.rs` | colours, bundled font and the app's own controls |
+| `src/thumbs.rs` | pictures for the queue and the timeline |
+| `src/shot.rs` | debug builds only: renders the window off-screen for checks |
 | `src/cli.rs` | headless mode for scripts and tests |

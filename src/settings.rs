@@ -17,7 +17,7 @@ pub enum UpscaleTarget {
     ModelNative,
     /// Any factor; extra model passes and a final Lanczos resize hit it exactly.
     Factor,
-    /// Exact output resolution (aspect ratio is the user's business).
+    /// Fit into this resolution (or hit it exactly without `keep_aspect`).
     Resolution,
 }
 
@@ -35,7 +35,17 @@ pub enum OutputPlace {
     SiblingFolder,
     /// Same folder as the input, with a suffix.
     NextToInput,
+    /// The Downloads folder of the user.
+    Downloads,
     Custom,
+}
+
+/// How before and after are compared.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum View {
+    Split,
+    Side,
+    Flip,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -90,6 +100,8 @@ pub struct Upscale {
     pub factor: f64,
     pub width: u32,
     pub height: u32,
+    /// Resolution target: fit into width x height without stretching the picture.
+    pub keep_aspect: bool,
     pub tile: u32,
     pub tile_overlap: u32,
 }
@@ -152,7 +164,7 @@ pub struct Settings {
     pub models_dir: String,
     /// Folder with ffmpeg.exe / ffprobe.exe; empty = PATH.
     pub ffmpeg_dir: String,
-    pub preview_compare: bool,
+    pub view: View,
     pub theme: ThemeMode,
     /// Czech UI (English is the default).
     pub czech: bool,
@@ -207,6 +219,7 @@ impl Default for Upscale {
             factor: 2.0,
             width: 3840,
             height: 2160,
+            keep_aspect: true,
             tile: 0,
             tile_overlap: 32,
         }
@@ -249,7 +262,7 @@ impl Default for Settings {
             output_suffix: String::new(),
             models_dir: default_models_dir().to_string_lossy().into_owned(),
             ffmpeg_dir: String::new(),
-            preview_compare: true,
+            view: View::Split,
             theme: ThemeMode::System,
             czech: false,
             ui_scale: 1.0,

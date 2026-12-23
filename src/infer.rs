@@ -308,15 +308,17 @@ fn session(env: &ort::environment::Environment, path: &Path, t: &Target, ai: Ai,
 }
 
 /// Backends (and WebGPU layouts) to try for a model, in order.
-fn backend_order(t: &Target) -> Vec<(Ai, bool)> {
-    let mut v = vec![(t.ai, false)];
-    if t.ai == Ai::WebGpu {
+fn backend_order(t: &Target, path: &Path) -> Vec<(Ai, bool)> {
+    // With the Neural Engine chosen, models that do not fit it belong on the GPU from the start.
+    let first = if t.ai == Ai::AppleNpu && !backend::fits_npu(path) { Ai::WebGpu } else { t.ai };
+    let mut v = vec![(first, false)];
+    if first == Ai::WebGpu {
         v.push((Ai::WebGpu, true));
     }
     #[cfg(target_os = "macos")]
-    match t.ai {
+    match first {
         Ai::WebGpu => v.push((Ai::CoreMl, false)),
-        Ai::CoreMl => v.extend([(Ai::WebGpu, false), (Ai::WebGpu, true)]),
+        Ai::CoreMl | Ai::AppleNpu => v.extend([(Ai::WebGpu, false), (Ai::WebGpu, true)]),
         _ => {}
     }
     if t.ai.is_gpu() && t.cpu_fallback {
@@ -328,7 +330,7 @@ fn backend_order(t: &Target) -> Vec<(Ai, bool)> {
 /// WebGPU and CoreML have produced wrong images without any error (an M4 Mac showed melted tiles), so
 /// their results are compared with the CPU once per model. TLAF_SELFCHECK=1 checks every GPU backend.
 fn needs_self_check(ai: Ai) -> bool {
-    ai != Ai::Cpu && (matches!(ai, Ai::WebGpu | Ai::CoreMl) || std::env::var_os("TLAF_SELFCHECK").is_some())
+    ai != Ai::Cpu && (matches!(ai, Ai::WebGpu | Ai::CoreMl | Ai::AppleNpu) || std::env::var_os("TLAF_SELFCHECK").is_some())
 }
 
 static CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -429,7 +431,7 @@ fn static_tile(ai: Ai) -> Option<usize> {
     let forced: Option<usize> = std::env::var("TLAF_STATIC_TILE").ok().and_then(|v| v.parse().ok());
     let n = match forced {
         Some(n) => n,
-        None if matches!(ai, Ai::CoreMl | Ai::WebGpu) => 768,
+        None if matches!(ai, Ai::CoreMl | Ai::AppleNpu | Ai::WebGpu) => 768,
         None => return None,
     };
     (n > 0).then_some(n.div_ceil(64) * 64)
@@ -450,7 +452,7 @@ impl Net {
         // or computes wrong numbers (self-check) is skipped, and the reason is shown to the user.
         let mut reasons: Vec<String> = Vec::new();
         let mut picked = None;
-        for (ai, nchw) in backend_order(t) {
+        for (ai, nchw) in backend_order(t, path) {
             match session(env, path, t, ai, nchw) {
                 Err(e) => reasons.push(format!("{}: {e}", ai.short())),
                 Ok(mut s) => {
@@ -707,6 +709,34 @@ pub fn resize(p: &Planar, w: usize, h: usize) -> Planar {
                 let top = p.at(ch, x0, y0) * (1.0 - tx) + p.at(ch, x1, y0) * tx;
                 let bot = p.at(ch, x0, y1) * (1.0 - tx) + p.at(ch, x1, y1) * tx;
                 out.data[(ch * h + y) * w + x] = top * (1.0 - ty) + bot * ty;
+            }
+        }
+    }
+    out
+}
+
+/// RGB8 copy at `w` x `h`: averaged when shrinking (no shimmer in motion), bilinear when enlarging.
+pub fn to_rgb8(p: &Planar, w: usize, h: usize) -> Vec<u8> {
+    let resized;
+    let p = if w > p.w || h > p.h {
+        resized = resize(p, w, h);
+        &resized
+    } else {
+        p
+    };
+    let mut out = vec![0u8; w * h * 3];
+    let span = |i: usize, n: usize, len: usize| (i * len / n, ((i + 1) * len).div_ceil(n).min(len));
+    let cols: Vec<_> = (0..w).map(|x| span(x, w, p.w)).collect();
+    for y in 0..h {
+        let (y0, y1) = span(y, h, p.h);
+        for (x, &(x0, x1)) in cols.iter().enumerate() {
+            let n = ((y1 - y0) * (x1 - x0)) as f32;
+            for ch in 0..3.min(p.c) {
+                let mut sum = 0.0;
+                for yy in y0..y1 {
+                    sum += p.data[(ch * p.h + yy) * p.w + x0..][..x1 - x0].iter().sum::<f32>();
+                }
+                out[(y * w + x) * 3 + ch] = ((sum / n).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             }
         }
     }

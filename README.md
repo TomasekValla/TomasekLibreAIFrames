@@ -6,12 +6,22 @@
 
 AI video **frame interpolation** (RIFE 4.x) and **upscaling** (AnimeJaNai, Ani4K, Real-CUGAN, RealPLKSR, Nomos2, ...) for **Windows, Linux and macOS**, with a simple desktop UI.
 
+![Main window](docs/screenshot.jpg)
+
+*Video in the picture: Sintel, (c) Blender Foundation, [durian.blender.org](https://durian.blender.org), CC BY 3.0.*
+
+Drop videos in, pick how smooth and how sharp they should be, press Start.
+
+- **See it before you wait**: play 2 seconds before and after, or compare a single frame (split, side by side, flip, zoom).
+- **Only the part you need**: drag the two amber edges of the timeline and just that part is processed, with its sound.
+- Three one-click presets (anime, real life, fast); every detailed option is one click deeper.
+
 - Any frame rate (x2, x3 ... or a target like 60 / 120 / 240 fps, no upper limit) and any output size - large frames are processed in tiles.
 - Scene cuts are detected, so no smeared frames between two shots.
-- Runs on the GPU through ONNX Runtime: **DirectML** (Windows, any GPU), **CoreML** (Apple Silicon), **WebGPU / CUDA / ROCm** (Linux). Falls back to the CPU if the GPU fails.
+- Runs on the GPU through ONNX Runtime: **DirectML** (Windows, any GPU), **WebGPU / CoreML** (Apple Silicon, with an experimental Neural Engine mode), **WebGPU / CUDA / ROCm** (Linux). Falls back to the CPU if the GPU fails.
 - Encodes with the GPU (NVENC, AMF, Quick Sync, VA-API, VideoToolbox) or the CPU (x264, x265, SVT-AV1 - AVX-512 aware), plus lossless FFV1 and ProRes. If an encoder cannot handle a video, the next one is used automatically.
-- Model ranking by quality, measured speed and memory on your machine (Benchmark), memory estimate before each job, live RAM/VRAM usage.
-- Before/after preview with zoom.
+- Model ranking by quality, measured speed and memory on your machine (speed test), memory estimate before each job.
+- Live GPU, VRAM, CPU and RAM use in the top bar, next to the hardware and the AI backend really in use - one screenshot is enough to see what is going on.
 - **One-click setup**: downloads FFmpeg (if missing) and the recommended models from their original authors, checked by SHA-256.
 - Duplicate (held) anime frames are skipped so motion stays even; scene cuts never get blended.
 - English and Czech UI, light and dark theme, automatic updates from GitHub Releases (checksum-verified),
@@ -21,21 +31,56 @@ How it works and why it is built this way: [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 ## Install
 
-One command, no administrator rights; it downloads the newest release, checks its SHA-256 and installs it for your user:
+One command per system. It downloads the newest release, checks its SHA-256 and installs it for your user, no administrator rights needed. Run it again to update; the app also updates itself.
 
-| System | Command |
-|---|---|
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/windows.ps1 \| iex` |
-| Linux | `curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh \| sh` |
-| macOS (Apple Silicon) | `curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/macos.sh \| sh` |
+**Windows** (PowerShell):
 
-macOS: the app is not signed with a paid Apple certificate. With the command above (or the in-app update) nothing extra is needed. A zip downloaded in a browser gets a quarantine flag; if macOS refuses to open it, allow it in System Settings → Privacy & Security → Open Anyway, or run `xattr -dr com.apple.quarantine TomasekLibreAIFrames.app`.
+```powershell
+irm https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/windows.ps1 | iex
+```
 
-Linux takes the WebGPU build (any GPU through Vulkan); set `TLAF_VARIANT=cuda`, `rocm` or `cpu` before `sh` for another one. `TLAF_PRERELEASE=1` installs the newest pre-release.
+**macOS** (Apple Silicon, 13.4 or newer):
 
-## Download
+```bash
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/macos.sh | sh
+```
 
-Or get a build from [Releases](../../releases):
+**Linux** (x64, any graphics card through Vulkan):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh | sh
+```
+
+Then press **Get everything ready** in the window: it downloads the AI models (and FFmpeg if it is missing). That's it.
+
+<details>
+<summary>Other builds, pre-releases, notes</summary>
+
+Linux with NVIDIA CUDA (needs CUDA 13 and cuDNN), AMD ROCm, or on the processor only:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh | sh -s -- --cuda
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh | sh -s -- --rocm
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh | sh -s -- --cpu
+```
+
+The newest pre-release instead of the newest stable release:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/windows.ps1))) -Pre
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/macos.sh | sh -s -- --pre
+curl -fsSL https://raw.githubusercontent.com/TomasekValla/TomasekLibreAIFrames/main/install/linux.sh | sh -s -- --pre
+```
+
+- Linux builds need glibc 2.38 or newer (Ubuntu 24.04, Fedora 39, Debian 13 or newer).
+- macOS: the app is not signed with a paid Apple certificate. With the command above (or the in-app update) nothing extra is needed. A zip downloaded in a browser gets a quarantine flag; if macOS refuses to open the app, allow it in System Settings → Privacy & Security → Open Anyway, or run `xattr -dr com.apple.quarantine TomasekLibreAIFrames.app`.
+
+</details>
+
+Or download a build from [Releases](../../releases):
 
 | System | File |
 |---|---|
@@ -46,11 +91,14 @@ Or get a build from [Releases](../../releases):
 | Linux x64, AMD (needs ROCm) | `linux-x64-rocm.tar.gz` |
 | Linux x64, CPU only | `linux-x64-cpu.tar.gz` |
 
-Start the app and press **One-click setup**. That's it.
+## Command line
 
-Linux builds need glibc 2.38 or newer (Ubuntu 24.04, Fedora 39, Debian 13 or newer).
+The same program works without a window, for scripts:
 
-macOS: the app is not signed. If macOS refuses to open it, run `xattr -dr com.apple.quarantine TomasekLibreAIFrames.app` once.
+```
+TomasekLibreAIFrames --process video.mp4                    # with the settings saved in the app
+TomasekLibreAIFrames --process video.mp4 --part 75-90       # only from 1:15 to 1:30
+```
 
 ## Build from source
 
@@ -65,7 +113,7 @@ The ONNX Runtime library for the chosen backend is downloaded and linked at buil
 
 ## Models and licenses
 
-Models are **not** part of this repository or the app. The app downloads them from their authors' releases on request, and shows each model's license and source. Some models are licensed for non-commercial use only - check the source page before using results commercially.
+Models are **not** part of this repository or the app. The app downloads them from their authors' releases on request, and shows each model's license and source. AnimeJaNai and Ani4K are licensed for **non-commercial use only** (CC BY-NC-SA 4.0 and CC BY-NC 4.0); the app marks them. For commercial work pick a model under MIT, BSD, Apache or CC BY.
 
 ## License
 
