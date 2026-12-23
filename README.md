@@ -29,6 +29,46 @@ Drop videos in, pick how smooth and how sharp they should be, press Start.
 
 How it works and why it is built this way: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## System requirements
+
+<table>
+<tr><th width="50%" align="left">MINIMUM</th><th width="50%" align="left">RECOMMENDED</th></tr>
+<tr valign="top"><td>
+
+**OS:** Windows 10 (1903) 64-bit, macOS 13.4, or Linux with glibc 2.38 (Ubuntu 24.04, Fedora 39, Debian 13)<br>
+**Processor:** 64-bit, 4 cores; on a Mac Apple M1<br>
+**Memory:** 8 GB RAM<br>
+**Graphics:** any with DirectX 12 (Windows) or Vulkan (Linux), also the one built into the processor<br>
+**Storage:** 1 GB, plus room for your videos<br>
+**Network:** once, to download the AI models
+
+*Good for: short clips up to 1080p, with patience*
+
+</td><td>
+
+**OS:** Windows 11, macOS 15, or a current Linux with up-to-date graphics drivers<br>
+**Processor:** 8 cores; on a Mac Apple M2 Pro or better<br>
+**Memory:** 16 GB RAM, 32 GB for 4K<br>
+**Graphics:** 8 GB of VRAM, such as GeForce RTX 3060 Ti, Radeon RX 6700 XT or Arc A750; 12 GB or more for 4K<br>
+**Storage:** SSD, 2 GB, plus room for your videos<br>
+**Network:** once, to download the AI models
+
+*Good for: whole episodes in 1080p, shorter videos in 4K*
+
+</td></tr>
+</table>
+
+These are estimates based on measured memory use; the named cards are examples and have not been tested one by one. What the speed test showed for making new 1080p frames:
+
+| Computer | AI model | New frames per second |
+|---|---|---|
+| Fast desktop graphics card, 16 GB | RIFE 4.26 | 16 |
+| Fast desktop graphics card, 16 GB | RIFE 4.26 Heavy | 13 |
+| Apple M4, 16 GB | RIFE 4.26 Heavy | 1.4 |
+| Laptop graphics built into the processor | RIFE 4.26 | 0.7 |
+
+Without a usable graphics card everything still runs on the processor, but many times slower. **Test speed** in the app measures your own computer.
+
 ## Install
 
 One command per system. It downloads the newest release, checks its SHA-256 and installs it for your user, no administrator rights needed. Run it again to update; the app also updates itself.
