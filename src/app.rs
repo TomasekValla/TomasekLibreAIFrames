@@ -888,7 +888,7 @@ impl App {
     pub fn queue_time(&self) -> (f64, usize, bool) {
         let (up, it) = (self.model(&self.s.upscale.model), self.model(&self.s.interp.model));
         let plans: Vec<Plan> = self.queue.iter().filter(|i| matches!(i.status, Status::Waiting)).filter_map(|i| self.plan_of(i)).collect();
-        let each: Vec<(f64, bool)> = plans.iter().map(|p| pipeline::estimate_time(&self.s, p, up, it)).collect();
+        let each: Vec<(f64, bool)> = plans.iter().map(|p| pipeline::estimate_time(&self.s, &self.sys, p, up, it)).collect();
         (each.iter().map(|e| e.0).sum(), each.len(), each.iter().all(|e| e.1))
     }
 

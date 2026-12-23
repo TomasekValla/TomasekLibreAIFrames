@@ -69,7 +69,7 @@ jobs:
           mkdir -p "$d"
           cp target/release/TomasekLibreAIFrames "$d/"
           cp target/release/*.so* "$d/" 2>/dev/null || true
-          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$d/"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md assets/icon.png "$d/"
           tar -C dist -czf "dist/TomasekLibreAIFrames-${{ matrix.name }}.tar.gz" "TomasekLibreAIFrames-${{ matrix.name }}"
           (cd dist && sha256sum "TomasekLibreAIFrames-${{ matrix.name }}.tar.gz" > "TomasekLibreAIFrames-${{ matrix.name }}.tar.gz.sha256")
 

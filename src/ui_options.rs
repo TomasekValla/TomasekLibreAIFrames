@@ -408,7 +408,7 @@ impl App {
         mem.push(crate::trf!("RAM {} z {}", "RAM {} of {}", hw::fmt_bytes(est.ram), hw::fmt_bytes(self.sys.ram)));
         row(ui, crate::tr!("Paměť", "Memory"), &mem.join("\n"));
 
-        let (secs, timed) = pipeline::estimate_time(&self.s, &plan, up.as_ref(), it.as_ref());
+        let (secs, timed) = pipeline::estimate_time(&self.s, &self.sys, &plan, up.as_ref(), it.as_ref());
         if secs > 0.0 {
             row(ui, crate::tr!("Čas", "Time"), &fmt_about(secs));
         }
@@ -523,7 +523,8 @@ impl App {
         // Asking the disk every frame would be wasteful.
         let mut has = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or_else(crate::shell::shortcut_exists);
         ctx.data_mut(|d| d.insert_temp(id, has));
-        if theme::toggle_row(ui, &mut has, crate::tr!("V nabídce Start", "In the Start menu"), "").changed() {
+        let label = if cfg!(windows) { crate::tr!("V nabídce Start", "In the Start menu") } else { crate::tr!("V nabídce aplikací", "In the app menu") };
+        if theme::toggle_row(ui, &mut has, label, "").changed() {
             err = if has { crate::shell::create_start_shortcut().map(|_| ()) } else { crate::shell::remove_start_shortcut() }.err();
             ctx.data_mut(|d| d.insert_temp(id, crate::shell::shortcut_exists()));
         }

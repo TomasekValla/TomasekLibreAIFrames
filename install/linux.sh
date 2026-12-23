@@ -269,14 +269,19 @@ cp -rf "$tmp/x/$APP-linux-x64-$variant/." "$dest/"
 chmod +x "$dest/$APP"
 ln -sf "$dest/$APP" "$bin/$APP"
 
-apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-mkdir -p "$apps"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+apps="$data/applications"
+icons="$data/icons/hicolor/256x256/apps"
+mkdir -p "$apps" "$icons"
+[ ! -f "$dest/icon.png" ] || cp -f "$dest/icon.png" "$icons/tomasek-libre-ai-frames.png"
 cat > "$apps/$APP.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$APP
 Comment=AI frame interpolation and upscaling
 Exec="$dest/$APP" %F
+Icon=tomasek-libre-ai-frames
+StartupWMClass=$APP
 Terminal=false
 Categories=AudioVideo;Video;
 MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;

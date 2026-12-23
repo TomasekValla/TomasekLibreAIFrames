@@ -4,8 +4,9 @@ use crate::settings::{AudioMode, Settings, Speed};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub fn tool(settings: &Settings, name: &str) -> PathBuf {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
@@ -423,11 +424,19 @@ pub fn ladder(settings: &Settings, caps: &Caps) -> Vec<(Engine, &'static str)> {
     v
 }
 
-/// Pick the first ladder entry that can really encode this size and pixel format.
-pub fn pick_encoder(settings: &Settings, caps: &Caps, w: u32, h: u32) -> Result<(Engine, &'static str)> {
+/// The encoder for a job, and the ones left out because their picture came out broken.
+pub struct Picked {
+    pub engine: Engine,
+    pub encoder: &'static str,
+    pub broken: Vec<&'static str>,
+}
+
+/// Pick the first ladder entry that can really encode this size and pixel format, with a picture that survives.
+pub fn pick_encoder(settings: &Settings, sys: &System, caps: &Caps, input: &Path, (w, h): (u32, u32), fps: (u64, u64)) -> Result<Picked> {
     let ffmpeg = tool(settings, "ffmpeg");
     let e = &settings.encode;
     let mut last = String::new();
+    let mut broken = Vec::new();
     for (eng, enc) in ladder(settings, caps) {
         let pix = pix_fmt(eng, &e.codec, e.ten_bit, e.speed == Speed::Quality);
         let args = test_args(eng, enc, w, h, pix);
@@ -435,12 +444,114 @@ pub fn pick_encoder(settings: &Settings, caps: &Caps, w: u32, h: u32) -> Result<
             continue;
         }
         match command(&ffmpeg).args(&args).output() {
-            Ok(o) if o.status.success() => return Ok((eng, enc)),
+            // The CPU encoders are the last resort and the same everywhere; drivers are not.
+            Ok(o) if o.status.success() => match if eng == Engine::Cpu { Ok(()) } else { check_picture(settings, sys, input, eng, enc, (w, h), fps) } {
+                Ok(()) => return Ok(Picked { engine: eng, encoder: enc, broken }),
+                Err(err) => {
+                    last = format!("{enc}: {err}");
+                    broken.push(enc);
+                }
+            },
             Ok(o) => last = format!("{enc}: {}", classify(&String::from_utf8_lossy(&o.stderr)).text()),
             Err(err) => last = err.to_string(),
         }
     }
     Err(anyhow!("no encoder can write {}x{} {} ({last})", w, h, codec_label(&e.codec)))
+}
+
+const CHECK_FRAMES: usize = 4;
+/// Mean difference (0-255) above which a picture counts as broken. Even the lowest quality stays far below it.
+const CHECK_LIMIT: f32 = 20.0;
+
+/// Test picture `k`: colour ramps with a moving block texture, so both flat and detailed areas are covered.
+fn check_frame(w: u32, h: u32, k: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        let g = 50 + (150 * y / h) as i32;
+        for x in 0..w {
+            let r = 50 + (150 * x / w) as i32;
+            let n = ((x + 4 * k as u32) / 16).wrapping_mul(2654435761) ^ (y / 16).wrapping_mul(2246822519);
+            let d = ((n >> 15) % 61) as i32 - 30;
+            v.extend([(r + d) as u8, (g + d) as u8, (250 - r + d) as u8]);
+        }
+    }
+    v
+}
+
+/// Encode a few frames with the exact command line of the job, decode the file on the CPU and compare.
+/// Some drivers report success and write a file that every player shows as garbage.
+fn check_picture(settings: &Settings, sys: &System, input: &Path, engine: Engine, encoder: &'static str, (w, h): (u32, u32), fps: (u64, u64)) -> Result<()> {
+    let mut s = settings.clone();
+    // Extra arguments that change the picture on purpose would look like damage.
+    const CHANGES: [&str; 12] = ["-vf", "-filter:v", "-filter_complex", "-s", "-s:v", "-r", "-t", "-to", "-ss", "-frames:v", "-map", "-vn"];
+    if s.encode.extra_args.split_whitespace().any(|a| CHANGES.contains(&a)) {
+        s.encode.extra_args.clear();
+    }
+    let file = std::env::temp_dir().join(format!("tlaf-check-{}-{encoder}.{}", std::process::id(), s.encode.container));
+    let _guard = crate::cleanup::PartGuard::new(&file);
+    let probe = Probe { width: w, height: h, fps, ..Default::default() };
+    let mut child = encode_cmd(&s, sys, &EncodeJob { input, output: &file, width: w, height: h, final_size: None, fps, fmt: PipeFmt::Rgb24, probe: &probe, engine, encoder, part: None })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    crate::cleanup::tie_to_app(&child);
+    if let Some(mut pipe) = child.stdin.take() {
+        for k in 0..CHECK_FRAMES {
+            if pipe.write_all(&check_frame(w, h, k)).is_err() {
+                break; // ffmpeg stopped, its message follows
+            }
+        }
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(anyhow!("{}", classify(&String::from_utf8_lossy(&out.stderr)).text()));
+    }
+    compare_file(&tool(settings, "ffmpeg"), &file, w, h)
+}
+
+/// Compare a file made from `check_frame` pictures with the originals.
+fn compare_file(ffmpeg: &Path, file: &Path, w: u32, h: u32) -> Result<()> {
+    // Some encoders pad the size (1080 to 1082 lines), hence the crop.
+    let mut child = command(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(file)
+        .args(["-map", "0:v:0", "-vf", &format!("crop={w}:{h}:0:0"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut err = child.stderr.take().unwrap();
+    let log = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = err.read_to_end(&mut s);
+        String::from_utf8_lossy(&s).to_lowercase()
+    });
+    let mut pipe = child.stdout.take().unwrap();
+    let mut buf = vec![0u8; (w * h * 3) as usize];
+    let (mut frames, mut worst) = (0, 0f32);
+    while frames < CHECK_FRAMES && pipe.read_exact(&mut buf).is_ok() {
+        worst = worst.max(mean_diff(&buf, &check_frame(w, h, frames)));
+        frames += 1;
+    }
+    drop(pipe);
+    let _ = child.wait();
+    let log = log.join().unwrap_or_default();
+    if frames == 0 && log.contains("decoder") && log.contains("not found") {
+        return Ok(()); // this FFmpeg cannot read the format back, so there is nothing to judge
+    }
+    if frames == 0 {
+        return Err(anyhow!("the saved test picture cannot be read"));
+    }
+    if worst > CHECK_LIMIT {
+        return Err(anyhow!("the saved picture is broken (difference {worst:.0} of 255)"));
+    }
+    Ok(())
+}
+
+fn mean_diff(a: &[u8], b: &[u8]) -> f32 {
+    let sum: u64 = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as u64).sum();
+    sum as f32 / a.len().min(b.len()).max(1) as f32
 }
 
 /// Native quality value for an encoder from the 0-100 slider (higher = better).
@@ -645,7 +756,9 @@ pub fn encode_cmd(settings: &Settings, sys: &System, job: &EncodeJob) -> Command
         c.args(["-profile:v", "main10"]);
     }
     if e.codec == "hevc" && container != "mkv" {
-        c.args(["-tag:v", "hvc1"]);
+        // Apple players want hvc1, which keeps the stream headers only in the file header. FFmpeg writes those for
+        // VA-API itself, and Mesa's driver puts different ones into the stream: with hvc1 the picture is garbage.
+        c.args(["-tag:v", if eng == Engine::Vaapi { "hev1" } else { "hvc1" }]);
     }
     c.args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]);
     for a in e.extra_args.split_whitespace() {
@@ -676,6 +789,48 @@ mod tests {
         assert_eq!(classify("OpenEncodeSessionEx failed: unsupported device (2)"), Fail::NoDevice);
         assert!(matches!(classify("The minimum required Nvidia driver for nvenc is 570.0 or newer"), Fail::DriverTooOld(Some(_))));
         assert!(matches!(classify("odd\n\nlast line\n"), Fail::Other(l) if l == "last line"));
+    }
+
+    /// Needs FFmpeg on the PATH: cargo test -- --ignored picture_check
+    #[test]
+    #[ignore]
+    fn picture_check_tells_good_from_broken() {
+        let dir = std::env::temp_dir();
+        for (w, h) in [(640u32, 360u32), (854, 480)] {
+            let file = dir.join(format!("tlaf-test-{}-{w}.mp4", std::process::id()));
+            let size = format!("{w}x{h}");
+            let write = |args: &[&str]| {
+                let mut c = command("ffmpeg").args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-i", "-"]).args(args).arg(&file).stdin(Stdio::piped()).spawn().unwrap();
+                let mut p = c.stdin.take().unwrap();
+                (0..CHECK_FRAMES).for_each(|k| p.write_all(&check_frame(w, h, k)).unwrap());
+                drop(p);
+                assert!(c.wait().unwrap().success());
+            };
+            let ok = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-c:v", "libx264"];
+            write(&[&ok[..], &["-crf", "38"]].concat());
+            assert!(compare_file(Path::new("ffmpeg"), &file, w, h).is_ok(), "lowest quality must pass");
+            write(&["-vf", "drawbox=y=ih/5:c=green:t=fill,format=yuv420p", "-c:v", "libx264"]);
+            assert!(compare_file(Path::new("ffmpeg"), &file, w, h).is_err(), "a mostly green picture must fail");
+            std::fs::write(&file, b"not a video").unwrap();
+            assert!(compare_file(Path::new("ffmpeg"), &file, w, h).is_err());
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+
+    #[test]
+    fn vaapi_hevc_keeps_headers_in_the_stream() {
+        let sys = System::default();
+        let mut s = Settings::default();
+        (s.encode.codec, s.encode.container) = ("hevc".into(), "mp4".into());
+        let probe = Probe::default();
+        let tag = |engine: Engine| {
+            let job = EncodeJob { input: Path::new("a"), output: Path::new("b"), width: 64, height: 64, final_size: None, fps: (24, 1), fmt: PipeFmt::Rgb24, probe: &probe, engine, encoder: engine.encoder("hevc").unwrap(), part: None };
+            let args: Vec<String> = encode_cmd(&s, &sys, &job).get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            args[args.iter().position(|a| a == "-tag:v").unwrap() + 1].clone()
+        };
+        assert_eq!(tag(Engine::Vaapi), "hev1");
+        assert_eq!(tag(Engine::Amf), "hvc1");
+        assert_eq!(tag(Engine::VideoToolbox), "hvc1");
     }
 
     #[test]

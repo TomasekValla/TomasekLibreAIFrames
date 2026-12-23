@@ -426,7 +426,11 @@ fn streams_for_free(s: &Settings, sys: &System, per_stream_vram: u64, free: Opti
     if sys.unified_memory {
         return if per_stream_vram * 2 > sys.ram / 100 * 35 { 1 } else { 2 };
     }
-    let vram = sys.gpu(sys.resolve_device(s.perf.device)).map(|g| g.vram).unwrap_or(0);
+    let gpu = sys.gpu(sys.resolve_device(s.perf.device));
+    if gpu.is_some_and(|g| g.integrated) {
+        return 1; // its memory is mostly RAM, and one stream already keeps it busy
+    }
+    let vram = gpu.map(|g| g.vram).unwrap_or(0);
     if vram == 0 {
         return 2;
     }
@@ -685,9 +689,13 @@ pub fn run_job(s: &Settings, sys: &System, caps: &Caps, input: &Path, range: Opt
 
     prog.set_stage(crate::tr!("Vybírám enkodér", "Choosing the encoder"));
     let (osw, osh) = plan.out_size();
-    let (engine, encoder) = ffmpeg::pick_encoder(s, caps, osw, osh)?;
+    let ffmpeg::Picked { engine, encoder, broken } = ffmpeg::pick_encoder(s, sys, caps, input, (osw, osh), plan.out_fps)?;
+    if !broken.is_empty() {
+        let b = broken.join(", ");
+        prog.note(crate::trf!("{b} na tomhle počítači ukládá poškozený obraz, použil se {encoder}.", "{b} saves a broken picture on this computer, using {encoder} instead."));
+    }
     if let Some(e) = s.encode.engine {
-        if e != engine {
+        if e != engine && broken.is_empty() {
             prog.note(crate::trf!("{} tohle video uložit neumí, použil se {} ({encoder}).", "{} could not encode this video, using {} ({encoder}) instead.", e.label(), engine.label()));
         }
     }
@@ -1133,12 +1141,31 @@ fn secs_per_mp(s: &Settings, m: &ModelInfo) -> f64 {
     if let Some(b) = s.bench.get(&format!("{}|{}", m.id, ai.short())).filter(|b| b.fps > 0.0) {
         return 1.0 / (b.fps as f64 * (b.width as f64 * b.height as f64 / 1e6));
     }
-    let base = [0.25, 0.12, 0.06, 0.03, 0.015][(m.speed.clamp(1, 5) - 1) as usize];
+    let base = SPEED_GUESS[(m.speed.clamp(1, 5) - 1) as usize];
     if ai == Ai::Cpu {
-        base * 30.0
-    } else {
-        base
+        return base * 30.0;
     }
+    base * measured_pace(s, ai).unwrap_or(1.0)
+}
+
+const SPEED_GUESS: [f64; 5] = [0.25, 0.12, 0.06, 0.03, 0.015];
+
+/// How much slower (or faster) this GPU is than the guesses, from the models that were measured on it.
+fn measured_pace(s: &Settings, ai: Ai) -> Option<f64> {
+    let mut r: Vec<f64> = s
+        .bench
+        .iter()
+        .filter_map(|(k, b)| {
+            let (id, on) = k.rsplit_once('|')?;
+            let mp = b.width as f64 * b.height as f64 / 1e6;
+            if on != ai.short() || b.fps <= 0.0 || mp <= 0.0 {
+                return None;
+            }
+            Some(1.0 / (b.fps as f64 * mp) / SPEED_GUESS[(models::entry(id)?.speed.clamp(1, 5) - 1) as usize])
+        })
+        .collect();
+    r.sort_by(f64::total_cmp);
+    r.get(r.len() / 2).copied()
 }
 
 /// Which order is faster for this video, and a short reason for the UI.
@@ -1262,7 +1289,7 @@ fn coordinate(s: &Settings, plan: &Plan, src_rx: Receiver<Result<Src>>, jobs: st
 }
 
 /// Rough processing time in seconds (model work only), and whether it comes from benchmarks.
-pub fn estimate_time(s: &Settings, plan: &Plan, up: Option<&ModelInfo>, it: Option<&ModelInfo>) -> (f64, bool) {
+pub fn estimate_time(s: &Settings, sys: &System, plan: &Plan, up: Option<&ModelInfo>, it: Option<&ModelInfo>) -> (f64, bool) {
     let ai = backend::resolve(s.perf.ai);
     let measured = |m: &ModelInfo| s.bench.contains_key(&format!("{}|{}", m.id, ai.short()));
     let (iw, ih) = plan.in_size;
@@ -1295,7 +1322,9 @@ pub fn estimate_time(s: &Settings, plan: &Plan, up: Option<&ModelInfo>, it: Opti
         }
         _ => n_in * up_one,
     };
-    (secs, all_measured)
+    // The guesses come from a desktop card. Graphics inside the processor were about 12 times slower.
+    let small = ai != Ai::Cpu && sys.gpu(sys.resolve_device(s.perf.device)).is_some_and(|g| g.integrated) && measured_pace(s, ai).is_none();
+    (if small { secs * 12.0 } else { secs }, all_measured)
 }
 
 // ---------- quality check against real frames ----------

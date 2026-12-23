@@ -10,6 +10,8 @@ pub struct Gpu {
     pub name: String,
     /// Dedicated VRAM in bytes (0 = unknown; on Apple Silicon it is shared with RAM).
     pub vram: u64,
+    /// Graphics inside the processor; `vram` then includes the RAM it may borrow. Known on Linux with AMD only.
+    pub integrated: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -35,7 +37,7 @@ pub fn detect() -> System {
     let unified = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let mut gpus = gpus();
     if unified && gpus.is_empty() {
-        gpus.push(Gpu { index: 0, name: "Apple GPU".into(), vram: ram });
+        gpus.push(Gpu { index: 0, name: "Apple GPU".into(), vram: ram, integrated: false });
     }
     System {
         gpus,
@@ -44,7 +46,11 @@ pub fn detect() -> System {
         threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         ram,
         cpu_name,
-        os: sysinfo::System::long_os_version().unwrap_or_default().trim_start_matches("Linux ").to_string(),
+        os: {
+            // Linux reports "Linux (Name version)"
+            let os = sysinfo::System::long_os_version().unwrap_or_default();
+            os.strip_prefix("Linux (").and_then(|o| o.strip_suffix(')')).unwrap_or(os.trim_start_matches("Linux ")).to_string()
+        },
         unified_memory: unified,
     }
 }
@@ -71,7 +77,7 @@ impl System {
         if wanted >= 0 {
             return wanted;
         }
-        self.gpus.iter().max_by_key(|g| g.vram).map(|g| g.index).unwrap_or(0)
+        self.gpus.iter().max_by_key(|g| (!g.integrated, g.vram)).map(|g| g.index).unwrap_or(0)
     }
 
     pub fn gpu(&self, index: i32) -> Option<&Gpu> {
@@ -117,7 +123,7 @@ fn gpus() -> Vec<Gpu> {
                 let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
                 let name = String::from_utf16_lossy(&d.Description[..len]);
                 if !software && d.DedicatedVideoMemory > 0 {
-                    out.push(Gpu { index: i as i32, name, vram: d.DedicatedVideoMemory as u64 });
+                    out.push(Gpu { index: i as i32, name, vram: d.DedicatedVideoMemory as u64, integrated: false });
                 }
             }
             i += 1;
@@ -134,7 +140,7 @@ fn gpus() -> Vec<Gpu> {
         for line in String::from_utf8_lossy(&o.stdout).lines() {
             let f: Vec<&str> = line.split(',').map(str::trim).collect();
             if f.len() == 3 {
-                out.push(Gpu { index: f[0].parse().unwrap_or(0), name: f[1].into(), vram: f[2].parse::<u64>().unwrap_or(0) << 20 });
+                out.push(Gpu { index: f[0].parse().unwrap_or(0), name: f[1].into(), vram: f[2].parse::<u64>().unwrap_or(0) << 20, integrated: false });
             }
         }
     }
@@ -148,15 +154,17 @@ fn gpus() -> Vec<Gpu> {
             continue;
         }
         let dev = c.join("device");
-        let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-        let vendor = match vendor.trim() {
+        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        let vendor = match vendor_id.trim() {
             "0x1002" => "AMD",
             "0x8086" => "Intel",
             _ => continue,
         };
-        let vram = std::fs::read_to_string(dev.join("mem_info_vram_total")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let (vram, integrated) = amd_memory(&dev, "total").unwrap_or((0, false));
+        let device = std::fs::read_to_string(dev.join("device")).unwrap_or_default();
+        let known = || ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"].iter().find_map(|p| pci_name(&String::from_utf8_lossy(&std::fs::read(p).ok()?), vendor_id.trim(), device.trim()));
         let product = std::fs::read_to_string(dev.join("product_name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        out.push(Gpu { index: idx, name: product.unwrap_or_else(|| format!("{vendor} GPU ({name})")), vram });
+        out.push(Gpu { index: idx, name: product.or_else(|| known().map(|n| format!("{vendor} {n}"))).unwrap_or_else(|| format!("{vendor} GPU ({name})")), vram, integrated });
         idx += 1;
     }
     out
@@ -170,6 +178,33 @@ fn gpus() -> Vec<Gpu> {
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn gpus() -> Vec<Gpu> {
     Vec::new()
+}
+
+/// Memory of an AMD card in sysfs (`what`: "total" or "used"), and whether it is graphics inside the processor.
+/// Those own only a small piece (up to 2 GB) and take the rest from RAM, so both parts count.
+#[cfg(target_os = "linux")]
+fn amd_memory(dev: &std::path::Path, what: &str) -> Option<(u64, bool)> {
+    let read = |f: String| std::fs::read_to_string(dev.join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    let own = read(format!("mem_info_vram_{what}"))?;
+    let small = read("mem_info_vram_total".into())? <= 2 << 30;
+    match read(format!("mem_info_gtt_{what}")) {
+        Some(shared) if small => Some((own + shared, true)),
+        _ => Some((own, false)),
+    }
+}
+
+/// Name of a PCI device ("0x1002", "0x73bf") from the system's pci.ids list, the marketing name when it has one.
+#[cfg(any(target_os = "linux", test))]
+fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
+    let (vendor, device) = (vendor.trim_start_matches("0x"), device.trim_start_matches("0x"));
+    if vendor.len() != 4 || device.len() != 4 {
+        return None;
+    }
+    let mut lines = ids.lines().skip_while(|l| !l.starts_with(vendor));
+    lines.next()?;
+    let line = lines.take_while(|l| l.starts_with('\t') || l.starts_with('#') || l.is_empty()).find_map(|l| l.strip_prefix('\t')?.strip_prefix(device))?;
+    let name = line.trim();
+    Some(name.split_once('[').and_then(|(_, r)| r.rsplit_once(']')).map_or(name, |(n, _)| n).to_string())
 }
 
 /// Live memory numbers for the status bar.
@@ -424,9 +459,9 @@ fn vram_used(device: i32) -> (Option<u64>, bool) {
                 return (Some(mb << 20), false);
             }
         }
-        let mut cards: Vec<_> = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().map(|e| e.path().join("device/mem_info_vram_used")).filter(|p| p.exists()).collect();
+        let mut cards: Vec<_> = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().map(|e| e.path().join("device")).filter(|p| p.join("mem_info_vram_used").exists()).collect();
         cards.sort();
-        let v = cards.first().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse().ok());
+        let v = cards.first().and_then(|p| amd_memory(p, "used")).map(|m| m.0);
         (v, false)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -510,6 +545,15 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pci_names() {
+        let ids = "# list\n1001  Other\n\t164c  Wrong\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t164c  Lucienne\n\t\t1043 73bf  Board\n\t73bf  Navi 21 [Radeon RX 6800/6800 XT]\n10de  NVIDIA\n\t9999  Card\n";
+        assert_eq!(pci_name(ids, "0x1002", "0x164c").as_deref(), Some("Lucienne"));
+        assert_eq!(pci_name(ids, "0x1002", "0x73bf").as_deref(), Some("Radeon RX 6800/6800 XT"));
+        assert_eq!(pci_name(ids, "0x1002", "0x9999"), None);
+        assert_eq!(pci_name(ids, "0x1002", ""), None);
+    }
 
     #[test]
     fn names_get_short() {
